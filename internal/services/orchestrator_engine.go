@@ -237,8 +237,14 @@ func RenderSiteConfig(cfg SiteConfig, devices []DeviceRoleInfo) []RenderResult {
 					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "download", Value: strconv.Itoa(cfg.SqmDownload)},
 					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "upload", Value: strconv.Itoa(cfg.SqmUpload)},
 					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "qdisc", Value: "cake"},
-					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "script", Value: "piece_of_cake.qos"},
+					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "script", Value: "layer_cake.qos"},
 					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "linklayer", Value: "none"},
+					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "qdisc_advanced", Value: "1"},
+					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "qdisc_really_really_advanced", Value: "1"},
+					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "squash_dscp", Value: "1"},
+					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "squash_ingress", Value: "1"},
+					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "eqdisc_opts", Value: "nat dual-srchost diffserv4 ack-filter"},
+					UciCommand{Action: "set", Config: "sqm", Section: cfg.SQMSection, Option: "iqdisc_opts", Value: "nat dual-dsthost ingress"},
 				)
 			}
 

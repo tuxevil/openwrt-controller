@@ -98,6 +98,26 @@ func TestRenderGatewayUsesConfiguredSQMSectionAndWANInterface(t *testing.T) {
 	if !foundEnabled || !foundInterface {
 		t.Fatal("renderer did not target the configured SQM queue and WAN interface")
 	}
+	wantOptions := map[string]string{
+		"script":                       "layer_cake.qos",
+		"qdisc_advanced":               "1",
+		"qdisc_really_really_advanced": "1",
+		"squash_dscp":                  "1",
+		"squash_ingress":               "1",
+		"eqdisc_opts":                  "nat dual-srchost diffserv4 ack-filter",
+		"iqdisc_opts":                  "nat dual-dsthost ingress",
+	}
+	gotOptions := map[string]string{}
+	for _, command := range results[0].Commands {
+		if command.Config == "sqm" {
+			gotOptions[command.Option] = command.Value
+		}
+	}
+	for option, want := range wantOptions {
+		if gotOptions[option] != want {
+			t.Fatalf("sqm.%s = %q, want %q", option, gotOptions[option], want)
+		}
+	}
 }
 
 func TestSQMRequiresExplicitSafeTargetAndRates(t *testing.T) {
