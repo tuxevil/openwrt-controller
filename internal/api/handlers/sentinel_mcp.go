@@ -138,6 +138,17 @@ func sentinelMCPToolSchema(descriptor services.SentinelToolDescriptor) map[strin
 	return out
 }
 
+func sentinelMCPRequestIsTLS(r *http.Request) bool {
+	if r.TLS != nil {
+		return true
+	}
+	if strings.EqualFold(strings.TrimSpace(os.Getenv("SENTINEL_MCP_TRUST_PROXY_TLS")), "true") {
+		proto := strings.ToLower(strings.TrimSpace(strings.Split(r.Header.Get("X-Forwarded-Proto"), ",")[0]))
+		return proto == "https"
+	}
+	return false
+}
+
 func NewSentinelMCPHandler(identitiesPath string) http.Handler {
 	if identitiesPath == "" {
 		return http.NotFoundHandler()
@@ -324,7 +335,7 @@ func NewSentinelMCPHandler(identitiesPath string) http.Handler {
 		return &auth.TokenInfo{UserID: identity.Name, Expiration: time.Now().Add(time.Minute), Extra: map[string]any{"identity": identity}}, nil
 	}, nil)(handler)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.TLS == nil || r.Header.Get("Origin") != "" {
+		if !sentinelMCPRequestIsTLS(r) || r.Header.Get("Origin") != "" {
 			http.NotFound(w, r)
 			return
 		}

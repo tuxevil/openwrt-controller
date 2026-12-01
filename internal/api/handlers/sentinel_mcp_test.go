@@ -102,3 +102,47 @@ func TestSentinelMCPRevocationAndCaseScope(t *testing.T) {
 		t.Fatalf("revoked response: %d %s", r.Code, r.Body)
 	}
 }
+
+func TestSentinelMCPTrustProxyTLSHeader(t *testing.T) {
+	const token = "generated-test-value-not-for-production"
+	const site = "aaaaaaaa-aaaa-4aaa-aaaa-aaaaaaaaaaaa"
+	path := filepath.Join(t.TempDir(), "identities.json")
+	data, _ := json.Marshal([]sentinelMCPIdentity{{
+		Name: "openclaw", TokenSHA256: fmt.Sprintf("%x", sha256.Sum256([]byte(token))),
+		TenantSchema: "tenant_lab", SiteID: site,
+	}})
+	if err := os.WriteFile(path, data, 0600); err != nil {
+		t.Fatal(err)
+	}
+	handler := NewSentinelMCPHandler(path)
+
+	doProxyReq := func(xfp string) *httptest.ResponseRecorder {
+		body := `{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}`
+		req := httptest.NewRequestWithContext(context.Background(), "POST", "http://127.0.0.1:3000/api/sentinel/mcp", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2025-11-25")
+		req.Header.Set("Authorization", "Bearer "+token)
+		if xfp != "" {
+			req.Header.Set("X-Forwarded-Proto", xfp)
+		}
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, req)
+		return w
+	}
+
+	// Default (trust disabled): HTTP + X-Forwarded-Proto must return 404.
+	t.Setenv("SENTINEL_MCP_TRUST_PROXY_TLS", "false")
+	if r := doProxyReq("https"); r.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 when proxy TLS trust disabled, got %d", r.Code)
+	}
+
+	// Enabled: X-Forwarded-Proto=https accepted, plain http still rejected.
+	t.Setenv("SENTINEL_MCP_TRUST_PROXY_TLS", "true")
+	if r := doProxyReq("http"); r.Code != http.StatusNotFound {
+		t.Fatalf("expected 404 for X-Forwarded-Proto=http, got %d", r.Code)
+	}
+	if r := doProxyReq("https"); r.Code != http.StatusOK || !strings.Contains(r.Body.String(), "ask_sentinel") {
+		t.Fatalf("expected 200 with X-Forwarded-Proto=https, got %d %s", r.Code, r.Body)
+	}
+}
