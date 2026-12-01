@@ -784,6 +784,19 @@ func ExecuteSentinelMCPTool(ctx context.Context, toolName, schema, siteID string
 	return result, nil
 }
 
+// sentinelDeviceMatchClause allows a tool's device_id parameter to match a
+// managed node by its canonical MAC id, configured name, board hostname, or
+// last observed IP (case-insensitive) so models passing node hostnames such as
+// "uapmesh" or "mr8300" resolve the same node as its MAC ID.
+func sentinelDeviceMatchClause(deviceAlias, idColumn string, paramIdx int) string {
+	prefix := ""
+	if deviceAlias != "" {
+		prefix = deviceAlias + "."
+	}
+	return fmt.Sprintf("(LOWER(%s) = LOWER($%d) OR LOWER(COALESCE(%sname, '')) = LOWER($%d) OR LOWER(COALESCE(%sstate_json->'board'->>'hostname', '')) = LOWER($%d) OR %slast_ip = $%d)",
+		idColumn, paramIdx, prefix, paramIdx, prefix, paramIdx, prefix, paramIdx)
+}
+
 func sentinelSearchLogsTool(ctx context.Context, invocation sentinelToolInvocation) (interface{}, error) {
 	args, schema, limit := invocation.Args, invocation.Schema, invocation.Limit
 	queryText, _ := args["query"].(string)
@@ -805,7 +818,7 @@ func sentinelSearchLogsTool(ctx context.Context, invocation sentinelToolInvocati
 	}
 	if deviceID != "" {
 		params = append(params, deviceID)
-		query += fmt.Sprintf(" AND l.device_id = $%d", len(params))
+		query += " AND " + sentinelDeviceMatchClause("d", "l.device_id", len(params))
 	}
 	if severity != "" {
 		params = append(params, severity)
@@ -914,7 +927,7 @@ func sentinelGetDeviceStatusTool(ctx context.Context, invocation sentinelToolInv
 	}
 	if deviceID != "" {
 		params = append(params, deviceID)
-		conditions = append(conditions, fmt.Sprintf("id = $%d", len(params)))
+		conditions = append(conditions, sentinelDeviceMatchClause("", "id", len(params)))
 	}
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
@@ -991,7 +1004,7 @@ func sentinelGetIncidentsTool(ctx context.Context, invocation sentinelToolInvoca
 	}
 	if deviceID != "" {
 		params = append(params, deviceID)
-		conditions = append(conditions, fmt.Sprintf("i.device_id = $%d", len(params)))
+		conditions = append(conditions, sentinelDeviceMatchClause("d", "i.device_id", len(params)))
 	}
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
@@ -1108,7 +1121,7 @@ func sentinelGetRecentChangesTool(ctx context.Context, invocation sentinelToolIn
 	}
 	if deviceID != "" {
 		params = append(params, deviceID)
-		conditions = append(conditions, fmt.Sprintf("id = $%d", len(params)))
+		conditions = append(conditions, sentinelDeviceMatchClause("", "id", len(params)))
 	}
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")

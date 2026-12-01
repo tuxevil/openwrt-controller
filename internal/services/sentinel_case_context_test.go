@@ -3,6 +3,7 @@ package services
 import (
 	"encoding/json"
 	"regexp"
+	"strings"
 	"testing"
 	"time"
 
@@ -195,6 +196,8 @@ func TestIsSentinelActiveProbeQueryNaturalLanguage(t *testing.T) {
 		"corre speedtest contra wndr3800",
 		"haz un benchmark de velocidad a uapmesh",
 		"probar puerto 443 en 10.128.128.1",
+		"verifica si el puerto 4000 en 10.128.128.1 esta abierto",
+		"is port 443 open on 10.128.128.1",
 		"resolver dns de cloudflare.com",
 		"ping a 1.1.1.1",
 		"traceroute a 8.8.8.8",
@@ -209,6 +212,7 @@ func TestIsSentinelActiveProbeQueryNaturalLanguage(t *testing.T) {
 		"cual es el cliente con mayor consumo?",
 		"dame un reporte del estado de la red",
 		"cual es la velocidad contratada del plan?",
+		"que puertos tenemos expuestos o redirigidos en el firewall?",
 	}
 	for _, q := range no {
 		if isSentinelActiveProbeQuery(normalizeSentinelQuery(q)) {
@@ -286,5 +290,34 @@ func TestRecoverStaleSentinelRunsMarksOldRunsFailed(t *testing.T) {
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestSentinelWiFiConfigQueryHandlesHyphenatedWiFiAnd80211(t *testing.T) {
+	q := "revisa la configuracion Wi-Fi (canales, 802.11r/k/v) y si hay algun radio con mal SNR o muchos retries"
+	if !isSentinelWiFiConfigQuery(normalizeSentinelQuery(q)) {
+		t.Fatalf("expected hyphenated Wi-Fi query to match isSentinelWiFiConfigQuery")
+	}
+	plan := sentinelContextToolPlan(q, SentinelCase{Source: "operator_chat", Title: "Operator session"})
+	hasWiFi, hasRF := false, false
+	for _, tool := range plan {
+		if tool == "get_wifi_config_summary" {
+			hasWiFi = true
+		}
+		if tool == "get_rf_spectrum" {
+			hasRF = true
+		}
+	}
+	if !hasWiFi || !hasRF {
+		t.Fatalf("expected both get_wifi_config_summary and get_rf_spectrum in plan %v", plan)
+	}
+}
+
+func TestSentinelDeviceMatchClauseSupportsHostnameMACAndIP(t *testing.T) {
+	clause := sentinelDeviceMatchClause("d", "l.device_id", 2)
+	for _, want := range []string{"LOWER(l.device_id) = LOWER($2)", "LOWER(COALESCE(d.name, '')) = LOWER($2)", "d.state_json->'board'->>'hostname'", "d.last_ip = $2"} {
+		if !strings.Contains(clause, want) {
+			t.Fatalf("device match clause missing %q: %s", want, clause)
+		}
 	}
 }

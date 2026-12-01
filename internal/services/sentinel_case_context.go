@@ -262,11 +262,22 @@ func isSentinelActiveProbeQuery(normalized string) bool {
 			return true
 		}
 	}
+	// Natural TCP port reachability queries (e.g. "verifica si el puerto 4000 en 10.128.128.1 esta abierto")
+	// without colliding with firewall/NAT exposure questions.
+	if (sentinelQueryContainsTerm(normalized, "puerto") || sentinelQueryContainsTerm(normalized, "port")) &&
+		!sentinelNormalizedContainsAnyTerm(normalized, []string{"firewall", "expuesto", "expuestos", "redirigido", "redirigidos", "forward", "portforward", "nat", "redir", "threat", "shield"}) &&
+		sentinelNormalizedContainsAnyTerm(normalized, []string{"abierto", "cerrado", "open", "closed", "accesible", "reachable", "escuchando", "listening", "verifica", "verificar", "comprueba", "comprobar", "checa", "checar"}) {
+		return true
+	}
 	return false
 }
 
 func isSentinelWiFiConfigQuery(normalized string) bool {
-	for _, phrase := range []string{"configuracion wifi", "config wifi", "wifi config", "wireless config", "configuracion inalambrica"} {
+	for _, phrase := range []string{
+		"configuracion wifi", "configuracion wi fi", "config wifi", "config wi fi",
+		"wifi config", "wi fi config", "wireless config", "configuracion inalambrica",
+		"802 11r", "802 11k", "802 11v", "fast transition",
+	} {
 		if strings.Contains(normalized, phrase) {
 			return true
 		}
@@ -275,6 +286,10 @@ func isSentinelWiFiConfigQuery(normalized string) bool {
 		if sentinelQueryContainsTerm(normalized, term) {
 			return true
 		}
+	}
+	if (sentinelQueryContainsTerm(normalized, "canales") || sentinelQueryContainsTerm(normalized, "channels")) &&
+		(strings.Contains(normalized, "wi fi") || sentinelNormalizedContainsAnyTerm(normalized, []string{"wifi", "wireless", "inalambrica", "inalambrico", "radio", "radios", "ap", "aps"})) {
+		return true
 	}
 	return false
 }

@@ -136,19 +136,29 @@ func compactSentinelCompiledContext(compiled *SentinelCompiledContext, maxContex
 		current = estimateSentinelTokens(renderSentinelCompiledContext(*compiled))
 	}
 
-	// Pass 3: if still over budget, trim oversized live_observation payloads while preserving a bounded preview.
-	for i := range compiled.Items {
-		if current <= maxContextTokens {
+	// Pass 3: if still over budget, trim the largest oversized live_observation
+	// payloads first so small, high-signal tool outputs (e.g. get_adguard_stats)
+	// are preserved while giant snapshots (e.g. get_device_status) yield space.
+	for current > maxContextTokens {
+		largestIdx := -1
+		largestLen := 1500
+		for i := range compiled.Items {
+			if compiled.Items[i].Kind != "live_observation" {
+				continue
+			}
+			if strings.Contains(string(compiled.Items[i].Data), `"compacted":true`) {
+				continue
+			}
+			if len(compiled.Items[i].Data) > largestLen {
+				largestLen = len(compiled.Items[i].Data)
+				largestIdx = i
+			}
+		}
+		if largestIdx < 0 {
 			break
 		}
-		if compiled.Items[i].Kind != "live_observation" {
-			continue
-		}
-		origLen := len(compiled.Items[i].Data)
-		if origLen <= 1500 {
-			continue
-		}
-		preview := string(compiled.Items[i].Data)
+		origLen := len(compiled.Items[largestIdx].Data)
+		preview := string(compiled.Items[largestIdx].Data)
 		if len(preview) > 1200 {
 			preview = preview[:1200] + "..."
 		}
@@ -157,7 +167,7 @@ func compactSentinelCompiledContext(compiled *SentinelCompiledContext, maxContex
 			"original_bytes": origLen,
 			"preview":        preview,
 		})
-		compiled.Items[i].Data = stub
+		compiled.Items[largestIdx].Data = stub
 		compacted++
 		current = estimateSentinelTokens(renderSentinelCompiledContext(*compiled))
 	}

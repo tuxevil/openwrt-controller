@@ -91,7 +91,7 @@ func selectSentinelNativeTools(query string, item SentinelCase, trustedSkillTool
 	}
 
 	// 3. Wi-Fi / RF / Roaming.
-	if isSentinelWiFiConfigQuery(normalized) || sentinelRoamingQuery(normalized) || sentinelNormalizedContainsAnyTerm(normalized, []string{
+	if isSentinelWiFiConfigQuery(normalized) || sentinelRoamingQuery(normalized) || sentinelNormalizedContainsAnyPhrase(normalized, []string{"wi fi"}) || sentinelNormalizedContainsAnyTerm(normalized, []string{
 		"wifi", "wireless", "inalambric", "inalambrica", "inalambrico", "radio", "radios",
 		"canal", "canales", "channel", "channels", "snr", "ruido", "noise", "espectro", "spectrum",
 		"senal", "signal", "signal_critical", "usteer", "hostapd", "ap", "aps", "802", "ssid",

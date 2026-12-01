@@ -165,7 +165,7 @@ func TestExecuteSentinelToolNormalizesMissingCapabilities(t *testing.T) {
 
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id, name, model, status, last_seen_at, last_ip,
             state_json, capabilities, desired_generation, observed_generation,
-            last_successful_generation FROM tenant_demo.devices WHERE site_id = $1 AND id = $2`)).
+            last_successful_generation FROM tenant_demo.devices WHERE site_id = $1 AND ` + sentinelDeviceMatchClause("", "id", 2))).
 		WithArgs("site-123", "gw-1").
 		WillReturnRows(sqlmock.NewRows([]string{
 			"id", "name", "model", "status", "last_seen_at", "last_ip", "state_json", "capabilities",

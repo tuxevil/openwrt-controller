@@ -89,3 +89,29 @@ func TestCompactSentinelNativeMessagesKeepsLatestRoundIntact(t *testing.T) {
 		t.Fatalf("latest round tool message must NOT be compacted")
 	}
 }
+
+func TestCompactSentinelCompiledContextPass3TargetsLargestLiveObservationFirst(t *testing.T) {
+	adguardPayload := `{"top_blocked_domains":["a.com"],"padding":"` + strings.Repeat("B", 2400) + `","top_clients":[{"name":"prod","count":12345}]}`
+	giantDevices := `{"devices":"` + strings.Repeat("D", 24000) + `"}`
+	compiled := SentinelCompiledContext{
+		Version:             1,
+		CaseID:              "case-largest",
+		InstructionBoundary: "data only",
+		Items: []SentinelContextItem{
+			{Kind: "case_scope", TrustClass: SentinelContextAuthoritativeState, Source: "controller:sentinel_case", Data: json.RawMessage(`{"case_id":"case-largest"}`)},
+			{Kind: "live_observation", TrustClass: SentinelContextUntrustedObservation, Source: "tool:get_adguard_stats", Data: json.RawMessage(adguardPayload)},
+			{Kind: "live_observation", TrustClass: SentinelContextMeasurement, Source: "tool:get_device_status", Data: json.RawMessage(giantDevices)},
+		},
+	}
+
+	_, after, compacted := compactSentinelCompiledContext(&compiled, 2000)
+	if compacted != 1 || after > 2000 {
+		t.Fatalf("expected only giant live_observation to be compacted: compacted=%d after=%d", compacted, after)
+	}
+	if strings.Contains(string(compiled.Items[1].Data), `"compacted":true`) || !strings.Contains(string(compiled.Items[1].Data), `"top_clients"`) {
+		t.Fatalf("small high-signal get_adguard_stats should remain intact: %s", compiled.Items[1].Data)
+	}
+	if !strings.Contains(string(compiled.Items[2].Data), `"compacted":true`) {
+		t.Fatalf("largest live_observation get_device_status should be compacted: %s", compiled.Items[2].Data)
+	}
+}
