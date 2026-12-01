@@ -1877,8 +1877,47 @@ if [ "${1:-}" = "--self-test-runtime-config" ]; then
     exit $?
 fi
 
+collect_dhcp_leases() {
+    local leases_file="${DHCP_LEASES_FILE:-/tmp/dhcp.leases}"
+    local ubus_out=""
+    if [ -r "$leases_file" ] && [ -s "$leases_file" ]; then
+        awk '
+            BEGIN { printf "{\"leases\":["; first = 1 }
+            NF >= 3 {
+                exp_ts = $1
+                if (exp_ts !~ /^[0-9]+$/) exp_ts = 0
+                mac = $2
+                ip = $3
+                host = (NF >= 4 ? $4 : "")
+                if (host == "*") host = ""
+                gsub(/[\r\t]/, "", mac); gsub(/\\/, "\\\\", mac); gsub(/"/, "\\\"", mac)
+                gsub(/[\r\t]/, "", ip); gsub(/\\/, "\\\\", ip); gsub(/"/, "\\\"", ip)
+                gsub(/[\r\t]/, "", host); gsub(/\\/, "\\\\", host); gsub(/"/, "\\\"", host)
+                if (!first) printf ","
+                first = 0
+                printf "{\"expires\":%s,\"mac\":\"%s\",\"ip\":\"%s\",\"hostname\":\"%s\"}", exp_ts, mac, ip, host
+            }
+            END { printf "]}\n" }
+        ' "$leases_file"
+        return 0
+    fi
+    ubus_out=$(ubus call dhcp ipv4leases 2>/dev/null || true)
+    case "$ubus_out" in
+        *'"leases"'*'['*']'*)
+            printf '%s\n' "$ubus_out"
+            return 0
+            ;;
+    esac
+    printf '{"leases":[]}\n'
+}
+
 if [ "${1:-}" = "--self-test-log-collection" ]; then
     collect_recent_logs
+    exit 0
+fi
+
+if [ "${1:-}" = "--self-test-dhcp-leases" ]; then
+    collect_dhcp_leases
     exit 0
 fi
 
@@ -2263,8 +2302,8 @@ while true; do
 
     NEIGHBOR_STATS="{\"arp_table\": $ARP_TABLE, \"bridge_table\": $BRIDGE_TABLE, \"br_status\": $BR_STATUS, \"lldp_info\": $LLDP_INFO}"
 
-    # 4. DHCP LEASES
-    DHCP_LEASES=$(ubus call dhcp ipv4leases 2>/dev/null || echo "{\"leases\":[]}")
+    # 4. DHCP LEASES (dnsmasq /tmp/dhcp.leases with ubus fallback)
+    DHCP_LEASES=$(collect_dhcp_leases)
 
     # 5. LOGS RECIENTES (Últimas 20 líneas de syslog)
     # El colector tiene un límite de 2 s: logd nunca puede impedir el POST
