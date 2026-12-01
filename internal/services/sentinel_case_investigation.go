@@ -15,7 +15,17 @@ import (
 
 const sentinelCaseContextToolReserve = 4
 
-const sentinelSpanishDirective = "\nCuando redactes tu respuesta final (el campo JSON \"message\"), escríbela obligatoriamente en ESPAÑOL claro y conciso, aunque los logs o herramientas estén en inglés."
+const sentinelSpanishDirective = "\nRedacta tu respuesta final obligatoriamente en ESPAÑOL claro y conciso, aunque los logs o herramientas estén en inglés."
+
+func sentinelResponseLanguageInstructionForCase(item SentinelCase, query string) string {
+	if item.Source != "" && item.Source != "operator_chat" {
+		defaultLang := strings.ToLower(strings.TrimSpace(os.Getenv("SENTINEL_DEFAULT_LANGUAGE")))
+		if defaultLang == "es" || defaultLang == "spanish" || defaultLang == "español" {
+			return sentinelSpanishDirective
+		}
+	}
+	return sentinelResponseLanguageInstruction(query)
+}
 
 func sentinelResponseLanguageInstruction(query string) string {
 	lower := strings.ToLower(strings.TrimSpace(query))
@@ -150,6 +160,33 @@ func sentinelLooksLikeRefusal(message string) bool {
 	return false
 }
 
+func isSentinelDiagnosticQuery(normalized string) bool {
+	if isSentinelGeneralReportQuery(normalized) || isSentinelActiveProbeQuery(normalized) || isSentinelHardwareQuery(normalized) || isSentinelWiFiConfigQuery(normalized) {
+		return true
+	}
+	return sentinelNormalizedContainsAnyTerm(normalized, []string{
+		"red", "network", "estado", "status", "reporte", "report", "incidente", "incidentes", "incident", "incidents",
+		"cliente", "clientes", "client", "clients", "wifi", "wireless", "wan", "starlink", "wireguard", "vpn",
+		"firewall", "adguard", "dns", "dhcp", "trafico", "traffic", "consumo", "bandwidth", "flujo", "flujos",
+		"senal", "signal", "snr", "ruido", "canal", "roaming", "latencia", "latency", "nodo", "nodos", "router",
+		"dispositivo", "dispositivos", "device", "devices", "logs", "log", "seguridad", "security",
+	})
+}
+
+func sentinelShouldNudgeForEvidence(query string, evidenceCount, modelToolCalls int, alreadyNudged bool, replyMessage string) (bool, string) {
+	if alreadyNudged || modelToolCalls > 0 || sentinelLooksLikeRefusal(replyMessage) {
+		return false, ""
+	}
+	normalized := normalizeSentinelQuery(query)
+	if isSentinelActiveProbeQuery(normalized) {
+		return true, "You have NOT executed any active probe tool yet. Do NOT fabricate numbers or narrate running a test. Invoke the requested native tool function (run_iperf3_test, ping_host, dns_lookup, probe_tcp_port, traceroute_host, or lookup_mac_vendor) right now to get real measurements."
+	}
+	if evidenceCount == 0 && isSentinelDiagnosticQuery(normalized) {
+		return true, "You have NOT retrieved any live evidence yet (0 tool calls executed and no prefetched telemetry). Do NOT claim you checked systems or fabricate a network report. Call the relevant native read-only tool(s) right now to gather real data before answering."
+	}
+	return false, ""
+}
+
 func runSentinelInvestigationForCase(parent context.Context, schema, caseID string, history []SentinelStoredMessage, query, siteID string) (result SentinelInvestigationResult, runErr error) {
 	started := time.Now()
 	defer func() {
@@ -187,7 +224,17 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 	result.Evidence = append(result.Evidence, prefetched...)
 	result.ToolCalls = len(prefetched)
 
-	langDirective := sentinelResponseLanguageInstruction(query)
+	routedTools := selectSentinelNativeTools(query, caseItem, compiled.TrustedSkillTools)
+	allowProposal := sentinelQueryAllowsProposalTool(reasoningClass, query)
+	contextBudget := sentinelContextBudgetForClass(reasoningClass, os.Getenv)
+	routedCatalog := sentinelNativeCatalogForNames(routedTools, allowProposal)
+	maxCompiledTokens := contextBudget - sentinelOutputTokenReserve - estimateSentinelCatalogTokens(routedCatalog) - estimateSentinelTokens(sentinelNativeSystemPrompt(allowProposal)) - 512
+	if maxCompiledTokens < 1024 {
+		maxCompiledTokens = 1024
+	}
+	compactSentinelCompiledContext(&compiled, maxCompiledTokens)
+
+	langDirective := sentinelResponseLanguageInstructionForCase(caseItem, query)
 	var prompt strings.Builder
 	prompt.WriteString("CASE_CONTEXT_JSON:\n")
 	prompt.WriteString(renderSentinelCompiledContext(compiled))
@@ -202,10 +249,12 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 	// bounded even when a prefetch attempt fails and produces no evidence row.
 	modelToolLimit := sentinelMaxToolCalls - sentinelCaseContextToolReserve
 	modelToolCalls := 0
-	probeNudged := false
-	isActiveProbe := isSentinelActiveProbeQuery(normalizeSentinelQuery(query))
+	evidenceNudged := false
 	observedCalls := make(map[string]bool)
-	native := newSentinelNativeConversation(reasoningClass, prompt.String(), langDirective)
+	native := newSentinelNativeConversation(reasoningClass, prompt.String(), langDirective, routedTools, allowProposal)
+	if native != nil {
+		native.contextBudget = contextBudget
+	}
 
 	for round := 0; round < sentinelMaxRounds && result.Rounds < sentinelMaxRounds; round++ {
 		if err := ctx.Err(); err != nil {
@@ -237,14 +286,16 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 			result.StopReason = "model_error"
 			return result, err
 		}
-		if len(envelope.ToolCalls) == 0 && native != nil && isActiveProbe && modelToolCalls == 0 && !probeNudged && !sentinelLooksLikeRefusal(envelope.Message) {
-			probeNudged = true
-			native.requireToolOnce = true
-			native.messages = append(native.messages, aiChatMessage{
-				Role:    "user",
-				Content: "You have NOT executed any active probe tool yet. Do NOT fabricate numbers or narrate running a test. Invoke the requested native tool function (run_iperf3_test, ping_host, dns_lookup, probe_tcp_port, traceroute_host, or lookup_mac_vendor) right now to get real measurements.",
-			})
-			continue
+		if len(envelope.ToolCalls) == 0 && native != nil {
+			if shouldNudge, nudgePrompt := sentinelShouldNudgeForEvidence(query, len(result.Evidence), modelToolCalls, evidenceNudged, envelope.Message); shouldNudge {
+				evidenceNudged = true
+				native.requireToolOnce = true
+				native.messages = append(native.messages, aiChatMessage{
+					Role:    "user",
+					Content: nudgePrompt,
+				})
+				continue
+			}
 		}
 		if envelope.Message != "" {
 			result.Answer = redactSentinelSecrets(strings.TrimSpace(envelope.Message))
@@ -277,6 +328,18 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 			}
 			modelToolCalls++
 			result.ToolCalls++
+			if call.Name == sentinelProposeConfigChangeTool {
+				if native == nil || !native.allowProposal {
+					reportFailure("REJECTED", fmt.Errorf("proposal tool is not enabled for this investigation"))
+					continue
+				}
+				draft, resp, ok := handleSentinelProposalToolCall(schema, compiled, call.Arguments)
+				if draft != nil {
+					result.Proposal = draft
+				}
+				native.addResult(index, call.Name, resp, ok)
+				continue
+			}
 			if err := validateSentinelToolCall(call); err != nil {
 				reportFailure("REJECTED", err)
 				continue

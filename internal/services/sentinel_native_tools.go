@@ -1,6 +1,7 @@
 package services
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -13,11 +14,17 @@ import (
 	"openwrt-controller/internal/database"
 )
 
+// sentinelProposeConfigChangeTool is an internal harness-only tool exposed in
+// native_tools mode for recording approval-gated configuration drafts. It is
+// intentionally NOT registered in SentinelToolRegistry and never exposed via MCP.
+const sentinelProposeConfigChangeTool = "propose_config_change"
+
 type aiChatMessage struct {
-	Role       string       `json:"role"`
-	Content    string       `json:"content"`
-	ToolCalls  []aiToolCall `json:"tool_calls,omitempty"`
-	ToolCallID string       `json:"tool_call_id,omitempty"`
+	Role             string       `json:"role"`
+	Content          string       `json:"content"`
+	ReasoningContent string       `json:"-"`
+	ToolCalls        []aiToolCall `json:"tool_calls,omitempty"`
+	ToolCallID       string       `json:"tool_call_id,omitempty"`
 }
 
 type aiToolCall struct {
@@ -34,14 +41,17 @@ type aiToolFunction struct {
 type sentinelNativeConversation struct {
 	route           SentinelModelRoute
 	messages        []aiChatMessage
+	tools           []map[string]any
 	callIDs         map[string]bool
 	pending         []aiToolCall
 	requests        int
 	retried         bool
 	requireToolOnce bool
+	allowProposal   bool
+	contextBudget   int
 }
 
-func newSentinelNativeConversation(class SentinelReasoningClass, prompt, langDirective string) *sentinelNativeConversation {
+func newSentinelNativeConversation(class SentinelReasoningClass, prompt, langDirective string, routedTools []string, allowProposal bool) *sentinelNativeConversation {
 	settings := database.GetPlatformSettings()
 	for _, candidate := range sentinelReasoningRouteChain(class) {
 		route, err := resolveSentinelModelRouteWithEnv(candidate, settings, os.Getenv)
@@ -51,12 +61,15 @@ func newSentinelNativeConversation(class SentinelReasoningClass, prompt, langDir
 		if route.ToolMode != "native_tools" {
 			return nil
 		}
-		sysPrompt := sentinelNativeSystemPrompt()
+		sysPrompt := sentinelNativeSystemPrompt(allowProposal)
 		if strings.TrimSpace(langDirective) != "" {
 			sysPrompt += "\n" + strings.TrimSpace(langDirective)
 		}
 		return &sentinelNativeConversation{
-			route: route, callIDs: make(map[string]bool),
+			route:         route,
+			tools:         sentinelNativeCatalogForNames(routedTools, allowProposal),
+			callIDs:       make(map[string]bool),
+			allowProposal: allowProposal,
 			messages: []aiChatMessage{
 				{Role: "system", Content: sysPrompt},
 				{Role: "user", Content: prompt},
@@ -66,14 +79,139 @@ func newSentinelNativeConversation(class SentinelReasoningClass, prompt, langDir
 	return nil
 }
 
-func sentinelNativeSystemPrompt() string {
-	return sentinelAgentInstructions + "\nCRITICAL TOOL-CALLING RULE: Whenever the operator asks for an active probe (ping_host, dns_lookup, probe_tcp_port, traceroute_host, run_iperf3_test) or data not already in CASE_CONTEXT_JSON, emit a native function call IMMEDIATELY instead of answering from guesses. NEVER claim you executed a probe unless its tool output is in the evidence. Only AFTER you have all needed tool evidence, return the final answer as a JSON object {\"message\":\"...\",\"proposal\":null} (do not put tool_calls in JSON content).\n" + sentinelAgentEvidenceGuidance
+func sentinelNativeSystemPrompt(allowProposal bool) string {
+	proposalRule := ""
+	if allowProposal {
+		proposalRule = " If a configuration change is genuinely warranted for a managed device_id returned by get_device_status, call propose_config_change to record an approval-gated draft (it is never executed automatically)."
+	}
+	return sentinelAgentInstructions + "\nCRITICAL TOOL-CALLING RULE: Whenever the operator asks for an active probe (ping_host, dns_lookup, probe_tcp_port, traceroute_host, run_iperf3_test) or data not already in CASE_CONTEXT_JSON, emit a native function call IMMEDIATELY instead of answering from guesses. NEVER claim you executed a probe unless its tool output is in the evidence. Never emit textual tool_calls JSON in message content." + proposalRule + " Only AFTER you have all needed tool evidence, write your final answer directly in clear, concise Markdown (do NOT wrap it in JSON).\n" + sentinelAgentEvidenceGuidance
+}
+
+func sentinelProposeConfigChangeSpec() map[string]any {
+	return map[string]any{
+		"type": "function",
+		"function": map[string]any{
+			"name":        sentinelProposeConfigChangeTool,
+			"description": "Record a typed, approval-gated UCI configuration proposal draft for a single managed OpenWrt device. Never executes automatically; requires human approval. Network namespace and credential options are blocked.",
+			"parameters": map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"required":             []string{"summary", "device_id", "config", "commands"},
+				"properties": map[string]any{
+					"summary": map[string]any{
+						"type":        "string",
+						"description": "Concise operator-facing explanation of the proposed change",
+						"maxLength":   500,
+					},
+					"device_id": map[string]any{
+						"type":        "string",
+						"description": "Managed controller device_id returned by get_device_status (never a client MAC or site_id)",
+						"maxLength":   128,
+					},
+					"config": map[string]any{
+						"type":        "string",
+						"description": "Target OpenWrt UCI config namespace (e.g. wireless, system, dhcp, firewall; network is blocked)",
+						"maxLength":   64,
+					},
+					"commands": map[string]any{
+						"type":        "array",
+						"description": "Ordered UCI commands to apply upon operator approval",
+						"items": map[string]any{
+							"type":                 "object",
+							"additionalProperties": false,
+							"required":             []string{"action", "config", "section"},
+							"properties": map[string]any{
+								"action":  map[string]any{"type": "string", "description": "UCI action (set, delete, add_list, del_list)"},
+								"config":  map[string]any{"type": "string", "description": "UCI config namespace"},
+								"section": map[string]any{"type": "string", "description": "UCI section name or @type[index]"},
+								"option":  map[string]any{"type": "string", "description": "UCI option name"},
+								"value":   map[string]any{"type": "string", "description": "UCI value"},
+							},
+						},
+					},
+					"health_checks": map[string]any{
+						"type":        "array",
+						"description": "Optional post-change verification checks",
+						"items":       map[string]any{"type": "string"},
+					},
+				},
+			},
+		},
+	}
+}
+
+func sentinelQueryAllowsProposalTool(class SentinelReasoningClass, query string) bool {
+	if class == SentinelReasoningDeepRCA {
+		return true
+	}
+	normalized := normalizeSentinelQuery(query)
+	for _, term := range []string{
+		"propon", "proponer", "propuesta", "propose", "proposal",
+		"cambia", "cambiar", "change", "configura", "configurar", "configure",
+		"arregla", "arreglar", "fix", "remedia", "remediar", "mitiga", "mitigar",
+		"ajusta", "ajustar", "optimiza", "optimizar", "bloquea", "bloquear", "block",
+		"activa", "activar", "desactiva", "desactivar", "enable", "disable",
+	} {
+		if sentinelQueryContainsTerm(normalized, term) {
+			return true
+		}
+	}
+	return false
+}
+
+func handleSentinelProposalToolCall(schema string, compiled SentinelCompiledContext, rawArgs json.RawMessage) (*SentinelProposalDraft, string, bool) {
+	var draft SentinelProposalDraft
+	dec := json.NewDecoder(bytes.NewReader(rawArgs))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&draft); err != nil {
+		resp, _ := json.Marshal(map[string]any{
+			"status":   "invalid_arguments",
+			"error":    err.Error(),
+			"executed": false,
+		})
+		return nil, string(resp), false
+	}
+	draft.BlockedReason = ""
+	if err := validateSentinelProposal(&draft); err != nil {
+		draft.BlockedReason = err.Error()
+	} else if err := sentinelCaseAllowsProposal(schema, compiled, &draft); err != nil {
+		draft.BlockedReason = err.Error()
+	}
+	if draft.BlockedReason != "" {
+		resp, _ := json.Marshal(map[string]any{
+			"status":         "blocked",
+			"blocked_reason": draft.BlockedReason,
+			"executed":       false,
+		})
+		return &draft, string(resp), false
+	}
+	resp, _ := json.Marshal(map[string]any{
+		"status":    "draft_recorded_pending_approval",
+		"device_id": draft.DeviceID,
+		"config":    draft.Config,
+		"executed":  false,
+	})
+	return &draft, string(resp), true
 }
 
 func sentinelNativeCatalog() []map[string]any {
+	return sentinelNativeCatalogForNames(nil, false)
+}
+
+func sentinelNativeCatalogForNames(allowed []string, includeProposal bool) []map[string]any {
+	var filter map[string]bool
+	if len(allowed) > 0 {
+		filter = make(map[string]bool, len(allowed))
+		for _, name := range allowed {
+			filter[name] = true
+		}
+	}
 	var tools []map[string]any
 	for _, descriptor := range SentinelToolDescriptors() {
 		if descriptor.SideEffectClass != SentinelToolSideEffectNone {
+			continue
+		}
+		if filter != nil && !filter[descriptor.Name] {
 			continue
 		}
 		properties := make(map[string]any, len(descriptor.InputSchema.Properties))
@@ -98,16 +236,26 @@ func sentinelNativeCatalog() []map[string]any {
 			"name": descriptor.Name, "description": descriptor.Description, "parameters": parameters,
 		}})
 	}
+	if includeProposal {
+		tools = append(tools, sentinelProposeConfigChangeSpec())
+	}
 	return tools
 }
 
 var (
 	errSentinelTextualNativeCall = errors.New("native model returned textual tool calls")
-	errSentinelMalformedFinal    = errors.New("native model returned non-JSON final answer")
+	errSentinelEmptyFinal        = errors.New("native model returned empty final answer")
 )
 
 func (c *sentinelNativeConversation) next(ctx context.Context, remaining int) (sentinelAssistantTurn, string, int, error) {
-	payload := map[string]any{"model": c.route.Model, "messages": c.messages, "tools": sentinelNativeCatalog()}
+	catalog := c.tools
+	if len(catalog) == 0 {
+		catalog = sentinelNativeCatalogForNames(nil, c.allowProposal)
+	}
+	if c.contextBudget > 0 {
+		compactSentinelNativeMessages(c.route, c.messages, catalog, c.contextBudget)
+	}
+	payload := map[string]any{"model": c.route.Model, "messages": c.messages, "tools": catalog}
 	if c.route.EnableThinking != nil {
 		payload["enable_thinking"] = *c.route.EnableThinking
 		payload["caching"] = false
@@ -129,16 +277,16 @@ func (c *sentinelNativeConversation) next(ctx context.Context, remaining int) (s
 		tokens += reply.Usage.TotalTokens
 		turn, err := c.normalize(reply, remaining)
 		logSentinelNativeTurn(c.route, reply, time.Since(start), len(turn.ToolCalls), err != nil)
-		retryable := errors.Is(err, errSentinelTextualNativeCall) || errors.Is(err, errSentinelMalformedFinal)
+		retryable := errors.Is(err, errSentinelTextualNativeCall) || errors.Is(err, errSentinelEmptyFinal)
 		if !retryable || c.retried || c.requests >= sentinelMaxRounds {
 			return turn, c.route.Model, tokens, err
 		}
 
 		// The rejected response never enters the transcript or reaches the registry.
 		c.retried = true
-		correctionText := "Reformat the previous response. Request evidence through the native functions, or return only a final JSON object with message and no textual tool_calls."
-		if errors.Is(err, errSentinelMalformedFinal) {
-			correctionText = "Return ONLY a valid JSON object {\"message\":\"...\",\"proposal\":null} with no extra text or markdown fences outside the JSON."
+		correctionText := "Reformat the previous response. Request evidence through the native functions, or write your final conclusion directly in Markdown without textual tool_calls."
+		if errors.Is(err, errSentinelEmptyFinal) {
+			correctionText = "Your previous response was empty. Provide a concise final answer in Markdown based on the available evidence, or call a native tool if evidence is missing."
 		}
 		correction := aiChatMessage{Role: "user", Content: correctionText}
 		payload["messages"] = append(append([]aiChatMessage(nil), c.messages...), correction)
@@ -152,26 +300,22 @@ func (c *sentinelNativeConversation) normalize(reply aiCompletion, remaining int
 		return sentinelAssistantTurn{}, fmt.Errorf("native model did not complete its turn")
 	}
 	if len(choice.Message.ToolCalls) == 0 {
-		turn, err := parseSentinelEnvelope(choice.Message.Content)
-		if err == nil && len(turn.ToolCalls) != 0 {
+		trimmed := strings.TrimSpace(choice.Message.Content)
+		if trimmed == "" {
+			return sentinelAssistantTurn{}, errSentinelEmptyFinal
+		}
+		// Backwards compatibility: if a model still wraps its final answer in
+		// the legacy JSON envelope, unpack it cleanly; reject textual tool_calls.
+		if turn, err := parseSentinelEnvelope(trimmed); err == nil {
+			if len(turn.ToolCalls) != 0 {
+				return sentinelAssistantTurn{}, errSentinelTextualNativeCall
+			}
+			return turn, nil
+		}
+		if strings.Contains(trimmed, `"tool_calls"`) {
 			return sentinelAssistantTurn{}, errSentinelTextualNativeCall
 		}
-		if err != nil {
-			trimmed := strings.TrimSpace(choice.Message.Content)
-			if trimmed != "" && !strings.Contains(trimmed, `"tool_calls"`) {
-				// First attempt: ask once to reformat into JSON.
-				if !c.retried {
-					return sentinelAssistantTurn{}, errSentinelMalformedFinal
-				}
-				// After retry, if the model still returned clean plain prose (no
-				// embedded JSON/tool_calls/proposals), accept it as the final
-				// message instead of failing with HTTP 502.
-				if !strings.HasPrefix(trimmed, "{") && !strings.Contains(trimmed, `"proposal"`) {
-					return sentinelAssistantTurn{Message: trimmed}, nil
-				}
-			}
-		}
-		return turn, err
+		return sentinelAssistantTurn{Message: trimmed}, nil
 	}
 	if len(choice.Message.ToolCalls) > remaining {
 		return sentinelAssistantTurn{}, fmt.Errorf("native turn exceeds remaining tool budget")
@@ -209,6 +353,10 @@ func (c *sentinelNativeConversation) addResult(index int, name, data string, suc
 }
 
 func logSentinelNativeTurn(route SentinelModelRoute, reply aiCompletion, duration time.Duration, calls int, failed bool) {
+	reasoningChars := 0
+	if len(reply.Choices) > 0 {
+		reasoningChars = len(reply.Choices[0].Message.ReasoningContent)
+	}
 	slog.Info("Sentinel model turn", "route", route.Class, "model", route.Model, "mode", route.ToolMode,
-		"latency_ms", duration.Milliseconds(), "tokens", reply.Usage.TotalTokens, "input_tokens", reply.Usage.PromptTokens, "output_tokens", reply.Usage.CompletionTokens, "calls", calls, "protocol_error", failed)
+		"latency_ms", duration.Milliseconds(), "tokens", reply.Usage.TotalTokens, "input_tokens", reply.Usage.PromptTokens, "output_tokens", reply.Usage.CompletionTokens, "reasoning_chars", reasoningChars, "calls", calls, "protocol_error", failed)
 }

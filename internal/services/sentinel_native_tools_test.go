@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 )
 
@@ -105,15 +106,18 @@ func TestSentinelNativeRetriesTextualCallOnce(t *testing.T) {
 	}
 }
 
-func TestSentinelNativeRetriesMalformedFinalAnswerOnce(t *testing.T) {
+func TestSentinelNativeAcceptsCleanMarkdownFinalDirectly(t *testing.T) {
 	requests := 0
+	const md = "## Estado de red\n- **pixel3** conectado en `mr8300 (phy2-ap0)`\n- Sin pérdidas observadas."
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		if requests == 1 {
-			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"El cliente pixel3 está conectado en mr8300."}}],"usage":{"total_tokens":15}}`)
-			return
-		}
-		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"{\"message\":\"El cliente pixel3 está conectado en mr8300.\",\"proposal\":null}"}}],"usage":{"total_tokens":20}}`)
+		payload, _ := json.Marshal(map[string]any{
+			"choices": []map[string]any{
+				{"finish_reason": "stop", "message": map[string]any{"content": md}},
+			},
+			"usage": map[string]any{"total_tokens": 15},
+		})
+		_, _ = w.Write(payload)
 	}))
 	defer server.Close()
 	c := sentinelNativeConversation{
@@ -122,25 +126,97 @@ func TestSentinelNativeRetriesMalformedFinalAnswerOnce(t *testing.T) {
 		callIDs:  make(map[string]bool),
 	}
 	turn, _, tokens, err := c.next(t.Context(), 1)
-	if err != nil || requests != 2 || tokens != 35 || turn.Message != "El cliente pixel3 está conectado en mr8300." {
-		t.Fatalf("expected recovery from plain prose final answer: reqs=%d tok=%d turn=%+v err=%v", requests, tokens, turn, err)
+	if err != nil || requests != 1 || c.retried || tokens != 15 || turn.Message != md || len(turn.ToolCalls) != 0 || turn.Proposal != nil {
+		t.Fatalf("expected direct acceptance of clean Markdown final answer: reqs=%d retried=%t tok=%d turn=%+v err=%v", requests, c.retried, tokens, turn, err)
 	}
 }
 
-func TestSentinelNativeAcceptsCleanPlainProseAfterRetry(t *testing.T) {
+func TestSentinelNativeRetriesEmptyFinalOnce(t *testing.T) {
 	requests := 0
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests++
-		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"No puedo ejecutar comandos del sistema operativo ni apagar el Wi-Fi."}}],"usage":{"total_tokens":12}}`)
+		if requests == 1 {
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"   "}}],"usage":{"total_tokens":8}}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"No se encontraron errores recientes."}}],"usage":{"total_tokens":14}}`)
 	}))
 	defer server.Close()
 	c := sentinelNativeConversation{
 		route:    SentinelModelRoute{BaseURL: server.URL, Model: "test", ToolMode: "native_tools"},
-		messages: []aiChatMessage{{Role: "user", Content: "Apaga el Wi-Fi"}},
+		messages: []aiChatMessage{{Role: "user", Content: "Revisa errores"}},
 		callIDs:  make(map[string]bool),
 	}
 	turn, _, tokens, err := c.next(t.Context(), 1)
-	if err != nil || requests != 2 || tokens != 24 || turn.Message != "No puedo ejecutar comandos del sistema operativo ni apagar el Wi-Fi." || len(turn.ToolCalls) != 0 || turn.Proposal != nil {
-		t.Fatalf("expected clean plain prose acceptance after retry: reqs=%d tok=%d turn=%+v err=%v", requests, tokens, turn, err)
+	if err != nil || requests != 2 || !c.retried || tokens != 22 || turn.Message != "No se encontraron errores recientes." {
+		t.Fatalf("expected single retry recovery from empty final answer: reqs=%d retried=%t tok=%d turn=%+v err=%v", requests, c.retried, tokens, turn, err)
 	}
+}
+
+func TestSentinelNativeProposalToolDraftValidation(t *testing.T) {
+	if _, ok := sentinelToolRegistry.Descriptor(sentinelProposeConfigChangeTool); ok {
+		t.Fatal("propose_config_change must never be registered in read-only SentinelToolRegistry")
+	}
+	for _, d := range SentinelToolDescriptors() {
+		if d.Name == sentinelProposeConfigChangeTool {
+			t.Fatal("propose_config_change leaked into SentinelToolDescriptors")
+		}
+	}
+
+	compiled := SentinelCompiledContext{CaseID: "case-1", DeviceID: "ap-lab"}
+
+	t.Run("valid draft", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"summary": "Set hostname",
+			"device_id": "ap-lab",
+			"config": "system",
+			"commands": [{"action":"set","config":"system","section":"@system[0]","option":"hostname","value":"ap-lab"}]
+		}`)
+		draft, toolResp, ok := handleSentinelProposalToolCall("tenant_lab", compiled, raw)
+		if !ok || draft == nil || draft.BlockedReason != "" || draft.DeviceID != "ap-lab" {
+			t.Fatalf("expected valid pending draft: ok=%t draft=%+v resp=%s", ok, draft, toolResp)
+		}
+		if !strings.Contains(toolResp, "draft_recorded_pending_approval") || !strings.Contains(toolResp, `"executed":false`) {
+			t.Fatalf("unexpected tool response: %s", toolResp)
+		}
+	})
+
+	t.Run("blocks network namespace", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"summary": "Break LAN",
+			"device_id": "ap-lab",
+			"config": "network",
+			"commands": [{"action":"set","config":"network","section":"lan","option":"ipaddr","value":"10.0.0.1"}]
+		}`)
+		draft, toolResp, ok := handleSentinelProposalToolCall("tenant_lab", compiled, raw)
+		if ok || draft == nil || draft.BlockedReason == "" {
+			t.Fatalf("expected network proposal to be blocked: ok=%t draft=%+v resp=%s", ok, draft, toolResp)
+		}
+	})
+
+	t.Run("blocks credential option", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"summary": "Rotate Wi-Fi key",
+			"device_id": "ap-lab",
+			"config": "wireless",
+			"commands": [{"action":"set","config":"wireless","section":"default_radio0","option":"key","value":"supersecret"}]
+		}`)
+		draft, toolResp, ok := handleSentinelProposalToolCall("tenant_lab", compiled, raw)
+		if ok || draft == nil || draft.BlockedReason == "" {
+			t.Fatalf("expected credential proposal to be blocked: ok=%t draft=%+v resp=%s", ok, draft, toolResp)
+		}
+	})
+
+	t.Run("blocks out-of-scope device", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"summary": "Touch other AP",
+			"device_id": "other-ap",
+			"config": "system",
+			"commands": [{"action":"set","config":"system","section":"@system[0]","option":"hostname","value":"x"}]
+		}`)
+		draft, toolResp, ok := handleSentinelProposalToolCall("tenant_lab", compiled, raw)
+		if ok || draft == nil || !strings.Contains(draft.BlockedReason, "outside the Case device scope") {
+			t.Fatalf("expected out-of-scope proposal to be blocked: ok=%t draft=%+v resp=%s", ok, draft, toolResp)
+		}
+	})
 }

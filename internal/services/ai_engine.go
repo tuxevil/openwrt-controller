@@ -1,16 +1,19 @@
 package services
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net"
 	"net/http"
 	"os"
 	"strings"
 	"time"
+
+	openai "github.com/openai/openai-go/v3"
+	"github.com/openai/openai-go/v3/option"
+	"github.com/openai/openai-go/v3/packages/param"
+	"github.com/openai/openai-go/v3/shared"
 
 	"openwrt-controller/internal/database"
 )
@@ -149,51 +152,195 @@ func completeAIEndpointContext(ctx context.Context, baseURL, model, apiKey, syst
 	return result.Choices[0].Message.Content, result.Model, result.Usage.TotalTokens, nil
 }
 
+func toOpenAIChatMessages(raw any) ([]openai.ChatCompletionMessageParamUnion, error) {
+	var msgs []aiChatMessage
+	switch v := raw.(type) {
+	case []aiChatMessage:
+		msgs = v
+	default:
+		encoded, err := json.Marshal(v)
+		if err != nil {
+			return nil, fmt.Errorf("encode messages: %w", err)
+		}
+		if err := json.Unmarshal(encoded, &msgs); err != nil {
+			return nil, fmt.Errorf("decode messages: %w", err)
+		}
+	}
+	out := make([]openai.ChatCompletionMessageParamUnion, 0, len(msgs))
+	for _, m := range msgs {
+		switch m.Role {
+		case "system":
+			out = append(out, openai.SystemMessage(m.Content))
+		case "tool":
+			out = append(out, openai.ToolMessage(m.Content, m.ToolCallID))
+		case "assistant":
+			assistant := &openai.ChatCompletionAssistantMessageParam{}
+			if m.Content != "" || len(m.ToolCalls) == 0 {
+				assistant.Content.OfString = openai.String(m.Content)
+			}
+			for _, tc := range m.ToolCalls {
+				assistant.ToolCalls = append(assistant.ToolCalls, openai.ChatCompletionMessageToolCallUnionParam{
+					OfFunction: &openai.ChatCompletionMessageFunctionToolCallParam{
+						ID: tc.ID,
+						Function: openai.ChatCompletionMessageFunctionToolCallFunctionParam{
+							Name:      tc.Function.Name,
+							Arguments: tc.Function.Arguments,
+						},
+					},
+				})
+			}
+			out = append(out, openai.ChatCompletionMessageParamUnion{OfAssistant: assistant})
+		default:
+			out = append(out, openai.UserMessage(m.Content))
+		}
+	}
+	return out, nil
+}
+
+func toOpenAIChatTools(raw any) []openai.ChatCompletionToolUnionParam {
+	list, ok := raw.([]map[string]any)
+	if !ok || len(list) == 0 {
+		return nil
+	}
+	tools := make([]openai.ChatCompletionToolUnionParam, 0, len(list))
+	for _, entry := range list {
+		fn, ok := entry["function"].(map[string]any)
+		if !ok {
+			continue
+		}
+		name, _ := fn["name"].(string)
+		desc, _ := fn["description"].(string)
+		params, _ := fn["parameters"].(map[string]any)
+		def := shared.FunctionDefinitionParam{
+			Name: name,
+		}
+		if desc != "" {
+			def.Description = openai.String(desc)
+		}
+		if params != nil {
+			def.Parameters = shared.FunctionParameters(params)
+		}
+		tools = append(tools, openai.ChatCompletionFunctionTool(def))
+	}
+	return tools
+}
+
+func sentinelJSONContentTypeMiddleware(req *http.Request, next option.MiddlewareNext) (*http.Response, error) {
+	resp, err := next(req)
+	if err != nil || resp == nil {
+		return resp, err
+	}
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		ct := strings.ToLower(strings.TrimSpace(resp.Header.Get("Content-Type")))
+		if ct == "" || strings.HasPrefix(ct, "text/plain") {
+			resp.Header.Set("Content-Type", "application/json")
+		}
+	}
+	return resp, nil
+}
+
 func requestAICompletion(ctx context.Context, baseURL, apiKey string, payload map[string]interface{}) (aiCompletion, error) {
-	body, err := json.Marshal(payload)
-	if err != nil {
-		return aiCompletion{}, err
-	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, baseURL+"/chat/completions", bytes.NewReader(body))
-	if err != nil {
-		return aiCompletion{}, err
-	}
-	req.Header.Set("Content-Type", "application/json")
-	if _, explicit := payload["enable_thinking"]; explicit {
-		req.Header.Set("Cache-Control", "no-cache, no-store")
-	}
-	if apiKey != "" {
-		req.Header.Set("Authorization", "Bearer "+apiKey)
-	}
-	client := &http.Client{Timeout: 300 * time.Second}
+	httpClient := &http.Client{Timeout: 300 * time.Second}
 	if sentinelBoolEnv(os.Getenv, "SENTINEL_OFFGRID", false) {
 		if !sentinelOffgridEndpoint(baseURL) {
 			return aiCompletion{}, fmt.Errorf("off-grid AI requires an HTTP(S) local endpoint")
 		}
-		client = offgridAIClient
+		httpClient = offgridAIClient
 	}
-	resp, err := client.Do(req)
-	if err != nil {
-		return aiCompletion{}, fmt.Errorf("AI engine request failed: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	const maxAIResponseBytes = 4 << 20
-	responseBody, err := io.ReadAll(io.LimitReader(resp.Body, maxAIResponseBytes+1))
+
+	model, _ := payload["model"].(string)
+	messages, err := toOpenAIChatMessages(payload["messages"])
 	if err != nil {
 		return aiCompletion{}, err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return aiCompletion{}, fmt.Errorf("AI engine returned status %d", resp.StatusCode)
+
+	params := openai.ChatCompletionNewParams{
+		Model:    shared.ChatModel(model),
+		Messages: messages,
 	}
-	if len(responseBody) > maxAIResponseBytes {
-		return aiCompletion{}, fmt.Errorf("AI engine response exceeded size limit")
+	if tools := toOpenAIChatTools(payload["tools"]); len(tools) > 0 {
+		params.Tools = tools
 	}
-	var result aiCompletion
-	if err := json.Unmarshal(responseBody, &result); err != nil {
-		return aiCompletion{}, fmt.Errorf("decode AI engine response: %w", err)
+	if tc, ok := payload["tool_choice"].(string); ok && tc != "" {
+		params.ToolChoice = openai.ChatCompletionToolChoiceOptionUnionParam{
+			OfAuto: param.NewOpt(tc),
+		}
 	}
-	if len(result.Choices) == 0 {
-		return result, fmt.Errorf("AI engine returned no choices")
+	if rf, ok := payload["response_format"].(map[string]string); ok && rf["type"] == "json_object" {
+		obj := shared.NewResponseFormatJSONObjectParam()
+		params.ResponseFormat = openai.ChatCompletionNewParamsResponseFormatUnion{
+			OfJSONObject: &obj,
+		}
+	}
+
+	normalizedBaseURL := strings.TrimRight(strings.TrimSpace(baseURL), "/") + "/"
+	opts := []option.RequestOption{
+		option.WithBaseURL(normalizedBaseURL),
+		option.WithHTTPClient(httpClient),
+		option.WithMaxRetries(1),
+		option.WithMiddleware(sentinelJSONContentTypeMiddleware),
+	}
+	if apiKey != "" {
+		opts = append(opts, option.WithAPIKey(apiKey))
+	} else {
+		// Prevent OPENAI_API_KEY from leaking to keyless local inference endpoints.
+		opts = append(opts, option.WithAPIKey(""), option.WithHeaderDel("Authorization"))
+	}
+	if thinking, explicit := payload["enable_thinking"]; explicit {
+		opts = append(opts,
+			option.WithHeader("Cache-Control", "no-cache, no-store"),
+			option.WithJSONSet("enable_thinking", thinking),
+		)
+	}
+	if caching, explicit := payload["caching"]; explicit {
+		opts = append(opts, option.WithJSONSet("caching", caching))
+	}
+
+	client := openai.NewClient(opts...)
+	resp, err := client.Chat.Completions.New(ctx, params)
+	if err != nil {
+		return aiCompletion{}, fmt.Errorf("AI engine request failed: %w", err)
+	}
+	if len(resp.Choices) == 0 {
+		return aiCompletion{Model: resp.Model}, fmt.Errorf("AI engine returned no choices")
+	}
+
+	result := aiCompletion{Model: resp.Model}
+	result.Usage.PromptTokens = int(resp.Usage.PromptTokens)
+	result.Usage.CompletionTokens = int(resp.Usage.CompletionTokens)
+	result.Usage.TotalTokens = int(resp.Usage.TotalTokens)
+
+	for _, choice := range resp.Choices {
+		msg := aiChatMessage{
+			Role:    string(choice.Message.Role),
+			Content: choice.Message.Content,
+		}
+		for _, key := range []string{"reasoning_content", "reasoning"} {
+			if rawField, ok := choice.Message.JSON.ExtraFields[key]; ok && rawField.Raw() != "" {
+				var reasoning string
+				if json.Unmarshal([]byte(rawField.Raw()), &reasoning) == nil && reasoning != "" {
+					msg.ReasoningContent = reasoning
+					break
+				}
+			}
+		}
+		for _, tc := range choice.Message.ToolCalls {
+			msg.ToolCalls = append(msg.ToolCalls, aiToolCall{
+				ID:   tc.ID,
+				Type: tc.Type,
+				Function: aiToolFunction{
+					Name:      tc.Function.Name,
+					Arguments: tc.Function.Arguments,
+				},
+			})
+		}
+		result.Choices = append(result.Choices, struct {
+			Message      aiChatMessage `json:"message"`
+			FinishReason string        `json:"finish_reason"`
+		}{
+			Message:      msg,
+			FinishReason: choice.FinishReason,
+		})
 	}
 	return result, nil
 }

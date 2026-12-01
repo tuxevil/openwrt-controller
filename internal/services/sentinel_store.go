@@ -866,6 +866,27 @@ func RejectSentinelProposal(schema, proposalID, username, reason string) error {
 	return nil
 }
 
+// RecoverStaleSentinelRuns marks chat runs stuck in RUNNING or QUEUED for more
+// than 15 minutes as FAILED so interrupted runs never remain orphaned after a
+// controller restart.
+func RecoverStaleSentinelRuns(schema string) (int64, error) {
+	safeSchema, err := sentinelSchema(schema)
+	if err != nil {
+		return 0, err
+	}
+	if database.DB == nil {
+		return 0, nil
+	}
+	// #nosec G201 -- safeSchema is validated by sentinelSchema and contains no data values.
+	res, err := database.DB.Exec(fmt.Sprintf(`UPDATE %s.sentinel_runs
+		SET status = 'FAILED', error = 'interrupted by controller restart', updated_at = CURRENT_TIMESTAMP
+		WHERE status IN ('RUNNING', 'QUEUED') AND updated_at < CURRENT_TIMESTAMP - INTERVAL '15 minutes'`, safeSchema))
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
 // StartSentinelCaseRecovery retries investigations that were interrupted by a
 // controller restart. Cases are persisted before the model call, so an
 // in-flight case can be resumed without losing the original trigger.

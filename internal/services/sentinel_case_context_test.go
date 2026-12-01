@@ -187,3 +187,104 @@ func TestSentinelRunViewSurfacesCaseAttachment(t *testing.T) {
 		t.Fatalf("run view = %#v", view)
 	}
 }
+
+func TestIsSentinelActiveProbeQueryNaturalLanguage(t *testing.T) {
+	yes := []string{
+		"mide la velocidad al nodo uapmesh",
+		"haz una prueba de velocidad hacia mr8300",
+		"corre speedtest contra wndr3800",
+		"haz un benchmark de velocidad a uapmesh",
+		"probar puerto 443 en 10.128.128.1",
+		"resolver dns de cloudflare.com",
+		"ping a 1.1.1.1",
+		"traceroute a 8.8.8.8",
+	}
+	for _, q := range yes {
+		if !isSentinelActiveProbeQuery(normalizeSentinelQuery(q)) {
+			t.Errorf("expected active probe trigger for %q", q)
+		}
+	}
+	no := []string{
+		"como esta el wifi hoy?",
+		"cual es el cliente con mayor consumo?",
+		"dame un reporte del estado de la red",
+		"cual es la velocidad contratada del plan?",
+	}
+	for _, q := range no {
+		if isSentinelActiveProbeQuery(normalizeSentinelQuery(q)) {
+			t.Errorf("did not expect active probe trigger for %q", q)
+		}
+	}
+}
+
+func TestSentinelContextToolPlanGeneralReportPrefetch(t *testing.T) {
+	for _, q := range []string{"dame un reporte del estado de la red", "como esta todo?", "network health report"} {
+		plan := sentinelContextToolPlan(q, SentinelCase{Source: "operator_chat", Title: "Operator session"})
+		if len(plan) != 4 {
+			t.Fatalf("query %q: expected 4 prefetched tools, got %v", q, plan)
+		}
+		got := map[string]bool{}
+		for _, tool := range plan {
+			got[tool] = true
+		}
+		for _, want := range []string{"get_device_status", "get_site_clients", "get_wan_health", "get_incidents"} {
+			if !got[want] {
+				t.Errorf("query %q: expected %q in prefetch plan %v", q, want, plan)
+			}
+		}
+	}
+}
+
+func TestSentinelShouldNudgeForEvidence(t *testing.T) {
+	if ok, _ := sentinelShouldNudgeForEvidence("mide la velocidad al nodo uapmesh", 1, 0, false, "La velocidad estimada es alta."); !ok {
+		t.Fatal("expected active probe nudge when model called 0 tools")
+	}
+	if ok, _ := sentinelShouldNudgeForEvidence("mide la velocidad al nodo uapmesh", 1, 0, false, "No puedo ejecutar esa acción."); ok {
+		t.Fatal("must not nudge on explicit refusal")
+	}
+	if ok, _ := sentinelShouldNudgeForEvidence("revisa el estado de la red", 0, 0, false, "Todo está bien verificado."); !ok {
+		t.Fatal("expected diagnostic nudge when evidenceCount==0 and modelToolCalls==0")
+	}
+	if ok, _ := sentinelShouldNudgeForEvidence("hola", 0, 0, false, "Hola, ¿en qué te ayudo?"); ok {
+		t.Fatal("must not nudge on casual greeting")
+	}
+}
+
+func TestSentinelResponseLanguageInstructionAutomatedCaseRespectsDefaultSpanish(t *testing.T) {
+	t.Setenv("SENTINEL_DEFAULT_LANGUAGE", "es")
+	autoCase := SentinelCase{Source: "incident", Title: "SIGNAL_CRITICAL on 78:8a:20:2c:c1:12"}
+	gotAuto := sentinelResponseLanguageInstructionForCase(autoCase, "Investigate CRITICAL incident SIGNAL_CRITICAL on device 78:8a:20:2c:c1:12. What is the root cause?")
+	if gotAuto != sentinelSpanishDirective {
+		t.Fatalf("expected Spanish directive for automated case when SENTINEL_DEFAULT_LANGUAGE=es, got %q", gotAuto)
+	}
+
+	chatCase := SentinelCase{Source: "operator_chat", Title: "Operator session"}
+	gotChatEN := sentinelResponseLanguageInstructionForCase(chatCase, "Why are wireless clients disconnecting from the network?")
+	if gotChatEN == sentinelSpanishDirective {
+		t.Fatalf("expected English operator chat to follow operator language, got Spanish directive")
+	}
+}
+
+func TestRecoverStaleSentinelRunsMarksOldRunsFailed(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := database.DB
+	database.DB = db
+	t.Cleanup(func() {
+		database.DB = previous
+		_ = db.Close()
+	})
+
+	mock.ExpectExec(`UPDATE tenant_demo\.sentinel_runs\s+SET status = 'FAILED'`).
+		WillReturnResult(sqlmock.NewResult(0, 4))
+
+	n, err := RecoverStaleSentinelRuns("tenant_demo")
+	if err != nil || n != 4 {
+		t.Fatalf("RecoverStaleSentinelRuns = %d, %v", n, err)
+	}
+	if err := mock.ExpectationsWereMet(); err != nil {
+		t.Fatal(err)
+	}
+}

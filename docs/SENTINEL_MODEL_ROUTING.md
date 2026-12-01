@@ -119,11 +119,27 @@ recopilada hasta ese punto en el resultado de la investigación.
 El flujo por Case usa `legacy_json` por defecto. Configura
 `SENTINEL_ROUTINE_TOOL_MODE=native_tools` o
 `SENTINEL_DEEP_RCA_TOOL_MODE=native_tools` para enviar los esquemas
-del registro como funciones OpenAI-compatible. El modo nativo conserva
-los mensajes assistant y devuelve cada resultado en un mensaje tool con
-el identificador de la llamada. El modelo devuelve la conclusión en
-`content` como JSON con `message` y, si procede, una `proposal` sujeta
-a la aprobación habitual. La ruta nativa queda fijada durante el Case.
+del registro como funciones OpenAI-compatible mediante el SDK oficial
+`openai-go/v3` (conservando el transporte `offgrid` de IP privada sin
+redirecciones ni proxies).
+
+En modo `native_tools`:
+- Un router determinista por dominio (`sentinel_tool_router.go`) selecciona
+  solo 4–10 herramientas relevantes por consulta (más las de skills `TRUSTED`)
+  en lugar de enviar las 23 herramientas en cada turno.
+- El turno final acepta directamente texto/Markdown limpio (sin envoltorio JSON
+  obligatorio), manteniendo desempaquetado retrocompatible si el modelo emite
+  el envoltorio JSON legado.
+- Las propuestas de cambio se registran mediante la herramienta interna
+  `propose_config_change` (sujeta a `validateSentinelProposal` y aprobación
+  humana, y nunca expuesta en `/api/sentinel/mcp`).
+- El presupuesto de contexto por ruta se controla con
+  `SENTINEL_ROUTINE_CONTEXT_BUDGET` y `SENTINEL_DEEP_RCA_CONTEXT_BUDGET`
+  (por defecto `16384` tokens), compactando historial/evidencia antigua con
+  preservación de `evidence_id` y `trust_class` sin alterar la última ronda.
+- Las investigaciones automáticas (`source != "operator_chat"`) respetan
+  `SENTINEL_DEFAULT_LANGUAGE` (ej. `es`) incluso cuando el título del incidente
+  está en inglés.
 
 Prueba tu modelo y servidor con una consulta que requiera herramientas.
 Algunos servidores anuncian compatibilidad OpenAI pero implementan un

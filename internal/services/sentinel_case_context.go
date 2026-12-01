@@ -110,6 +110,7 @@ type SentinelCompiledContext struct {
 	Items               []SentinelContextItem       `json:"items"`
 	EvidenceReferences  []SentinelEvidenceReference `json:"evidence_references,omitempty"`
 	Warnings            []string                    `json:"warnings,omitempty"`
+	TrustedSkillTools   []string                    `json:"-"`
 }
 
 type SentinelRunView struct {
@@ -242,7 +243,12 @@ func PersistSentinelCaseEvidence(schema, caseID, runID, origin string, evidence 
 }
 
 func isSentinelActiveProbeQuery(normalized string) bool {
-	for _, phrase := range []string{"puerto tcp", "tcp port"} {
+	for _, phrase := range []string{
+		"puerto tcp", "tcp port", "probar puerto", "prueba puerto", "check port", "test port",
+		"prueba de velocidad", "test de velocidad", "medir velocidad", "medir la velocidad",
+		"mide velocidad", "mide la velocidad", "benchmark de velocidad", "speed test",
+		"resolver dns", "consulta dns", "resuelve dns", "lookup dns",
+	} {
 		if strings.Contains(normalized, phrase) {
 			return true
 		}
@@ -250,7 +256,7 @@ func isSentinelActiveProbeQuery(normalized string) bool {
 	for _, term := range []string{
 		"ping", "ping_host", "traceroute", "traceroute_host", "traza",
 		"dns_lookup", "nslookup", "dig", "probe_tcp_port",
-		"iperf", "iperf3", "run_iperf3_test", "lookup_mac_vendor",
+		"iperf", "iperf3", "run_iperf3_test", "speedtest", "lookup_mac_vendor",
 	} {
 		if sentinelQueryContainsTerm(normalized, term) {
 			return true
@@ -291,6 +297,9 @@ func sentinelContextToolPlan(query string, item SentinelCase) []string {
 		// invokes the native tool cleanly with accurate node names/IPs.
 		add("get_device_status")
 		return []string{"get_device_status"}
+	}
+	if isSentinelGeneralReportQuery(normalized) {
+		return []string{"get_device_status", "get_site_clients", "get_wan_health", "get_incidents"}
 	}
 
 	if targetRef != "" {
@@ -520,6 +529,7 @@ func CompileSentinelCaseContext(ctx context.Context, schema, caseID string, hist
 		compiled.Warnings = append(compiled.Warnings, "learning context unavailable: "+learningErr.Error())
 	} else {
 		compiled.Items = append(compiled.Items, learningItems...)
+		compiled.TrustedSkillTools = append(compiled.TrustedSkillTools, learnedTools...)
 	}
 
 	toolPlan := sentinelContextToolPlan(query, item)
@@ -1082,6 +1092,7 @@ func recoverSentinelCaseContexts() {
 		if err != nil {
 			continue
 		}
+		_, _ = RecoverStaleSentinelRuns(schema)
 		// #nosec G201 -- schema comes from SafeTenantSchema and contains no data values.
 		rows, err := database.DB.Query(fmt.Sprintf("SELECT id::text FROM %s.sentinel_cases WHERE status = 'INVESTIGATING' ORDER BY updated_at ASC LIMIT 10", schema))
 		if err != nil {

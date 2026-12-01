@@ -59,8 +59,9 @@ func TestSentinelMCPRevocationAndCaseScope(t *testing.T) {
 		!strings.Contains(r.Body.String(), "get_firewall_summary") ||
 		!strings.Contains(r.Body.String(), "get_adguard_stats") ||
 		!strings.Contains(r.Body.String(), "lookup_mac_vendor") ||
-		!strings.Contains(r.Body.String(), "ping_host") {
-		t.Fatalf("list response missing expected tools: %d %s", r.Code, r.Body)
+		!strings.Contains(r.Body.String(), "ping_host") ||
+		strings.Contains(r.Body.String(), "propose_config_change") {
+		t.Fatalf("list response missing expected tools or leaked write tool: %d %s", r.Code, r.Body)
 	}
 
 	// Verify bridged read-only Sentinel tool works directly over MCP (even without DB)
