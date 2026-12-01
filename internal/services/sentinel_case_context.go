@@ -416,7 +416,7 @@ func sentinelContextToolPlan(query string, item SentinelCase) []string {
 			break
 		}
 	}
-	for _, term := range []string{"change", "changes", "cambio", "cambios", "rollout", "drift", "generation"} {
+	for _, term := range []string{"change", "changes", "cambio", "cambios", "rollout", "rollouts", "drift", "generation", "generations", "generacion", "generaciones", "despliegue", "despliegues"} {
 		if sentinelQueryContainsTerm(normalized, term) {
 			add("get_recent_changes")
 			break

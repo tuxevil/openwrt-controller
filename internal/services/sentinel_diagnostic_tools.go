@@ -1386,6 +1386,83 @@ func sanitizeWirelessUCIConfig(raw string) string {
 	return strings.Join(clean, "\n")
 }
 
+func parseWirelessUCISummary(sanitized string) []map[string]interface{} {
+	uciPart := sanitized
+	if idx := strings.Index(sanitized, "---IW---"); idx >= 0 {
+		uciPart = sanitized[:idx]
+	}
+	devices := map[string]map[string]string{}
+	ifaces := map[string]map[string]string{}
+	ifaceOrder := []string{}
+
+	for _, rawLine := range strings.Split(uciPart, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if !strings.HasPrefix(line, "wireless.") {
+			continue
+		}
+		eq := strings.IndexByte(line, '=')
+		if eq <= len("wireless.") {
+			continue
+		}
+		lhs := line[len("wireless."):eq]
+		val := strings.Trim(strings.TrimSpace(line[eq+1:]), "'\"")
+		parts := strings.SplitN(lhs, ".", 2)
+		section := parts[0]
+		if len(parts) == 1 {
+			switch val {
+			case "wifi-device":
+				if _, exists := devices[section]; !exists {
+					devices[section] = map[string]string{}
+				}
+			case "wifi-iface":
+				if _, exists := ifaces[section]; !exists {
+					ifaces[section] = map[string]string{}
+					ifaceOrder = append(ifaceOrder, section)
+				}
+			}
+			continue
+		}
+		opt := parts[1]
+		if d, ok := devices[section]; ok {
+			d[opt] = val
+		} else if iface, ok := ifaces[section]; ok {
+			iface[opt] = val
+		}
+	}
+
+	sort.Strings(ifaceOrder)
+	radios := make([]map[string]interface{}, 0, len(ifaceOrder))
+	for _, sec := range ifaceOrder {
+		iface := ifaces[sec]
+		radioName := iface["device"]
+		dev := devices[radioName]
+		item := map[string]interface{}{
+			"section":        sec,
+			"radio":          radioName,
+			"band":           dev["band"],
+			"channel":        dev["channel"],
+			"htmode":         dev["htmode"],
+			"txpower":        dev["txpower"],
+			"country":        dev["country"],
+			"ssid":           iface["ssid"],
+			"mode":           iface["mode"],
+			"encryption":     iface["encryption"],
+			"ieee80211r":     iface["ieee80211r"] == "1",
+			"ieee80211k":     iface["ieee80211k"] == "1",
+			"bss_transition": iface["bss_transition"] == "1",
+			"disabled":       iface["disabled"] == "1" || dev["disabled"] == "1",
+		}
+		if iface["mobility_domain"] != "" {
+			item["mobility_domain"] = iface["mobility_domain"]
+		}
+		if iface["macfilter"] != "" {
+			item["macfilter"] = iface["macfilter"]
+		}
+		radios = append(radios, item)
+	}
+	return radios
+}
+
 func sentinelGetWiFiConfigSummaryTool(ctx context.Context, invocation sentinelToolInvocation) (interface{}, error) {
 	siteID, _ := invocation.Args["site_id"].(string)
 	deviceRef, _ := invocation.Args["device_id"].(string)
@@ -1417,7 +1494,9 @@ func sentinelGetWiFiConfigSummaryTool(ctx context.Context, invocation sentinelTo
 		if err != nil {
 			entry["error"] = err.Error()
 		} else {
-			entry["wireless_config"] = sanitizeWirelessUCIConfig(out)
+			sanitized := sanitizeWirelessUCIConfig(out)
+			entry["radios"] = parseWirelessUCISummary(sanitized)
+			entry["wireless_config"] = sanitized
 		}
 		nodesOut = append(nodesOut, entry)
 	}

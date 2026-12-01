@@ -296,6 +296,35 @@ func TestCompactSentinelDeviceStateStripsBloatAndPreservesRadios(t *testing.T) {
 	}
 }
 
+func TestParseWirelessUCISummaryExtractsStructuredRadios(t *testing.T) {
+	raw := `wireless.radio2=wifi-device
+wireless.radio2.band='5g'
+wireless.radio2.channel='36'
+wireless.radio2.htmode='VHT80'
+wireless.radio2.txpower='20'
+wireless.radio2.country='US'
+wireless.cfg_radio2_2=wifi-iface
+wireless.cfg_radio2_2.device='radio2'
+wireless.cfg_radio2_2.ssid='tuxcave'
+wireless.cfg_radio2_2.mode='ap'
+wireless.cfg_radio2_2.encryption='psk2'
+wireless.cfg_radio2_2.ieee80211r='1'
+wireless.cfg_radio2_2.ieee80211k='1'
+wireless.cfg_radio2_2.bss_transition='1'
+wireless.cfg_radio2_2.macfilter='deny'
+---IW---
+Interface phy2-ap0`
+	radios := parseWirelessUCISummary(raw)
+	if len(radios) != 1 {
+		t.Fatalf("expected 1 parsed radio, got %#v", radios)
+	}
+	r := radios[0]
+	if r["radio"] != "radio2" || r["channel"] != "36" || r["htmode"] != "VHT80" ||
+		r["ieee80211r"] != true || r["ieee80211k"] != true || r["bss_transition"] != true || r["macfilter"] != "deny" {
+		t.Fatalf("unexpected parsed radio entry: %#v", r)
+	}
+}
+
 func TestSentinelLooksLikeRefusal(t *testing.T) {
 	if sentinelLooksLikeRefusal("Se ha ejecutado una prueba iperf3 contra wndr3800: 65 Mbps.") {
 		t.Fatal("fabricated probe answer must not look like a refusal")

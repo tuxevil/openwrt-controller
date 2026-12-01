@@ -153,7 +153,8 @@ func selectSentinelNativeTools(query string, item SentinelCase, trustedSkillTool
 	// 9. Topology / Hardware / Recent changes / Notes.
 	if isSentinelHardwareQuery(normalized) || sentinelNormalizedContainsAnyTerm(normalized, []string{
 		"topology", "topologia", "nodo", "nodos", "node", "nodes",
-		"change", "changes", "cambio", "cambios", "rollout", "drift", "generation",
+		"change", "changes", "cambio", "cambios", "rollout", "rollouts", "drift",
+		"generation", "generations", "generacion", "generaciones", "despliegue", "despliegues",
 		"nota", "notas", "note", "notes", "cpu_overload", "overload",
 	}) {
 		matchedDomain = true

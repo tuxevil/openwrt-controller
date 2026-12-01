@@ -321,3 +321,31 @@ func TestSentinelDeviceMatchClauseSupportsHostnameMACAndIP(t *testing.T) {
 		}
 	}
 }
+
+func TestSentinelShouldNudgeForProposal(t *testing.T) {
+	if ok, _ := sentinelShouldNudgeForProposal("propon un cambio de configuracion usando propose_config_change", true, false, false, "Se ha registrado un borrador."); !ok {
+		t.Fatal("expected proposal nudge when operator asked for proposal and model narrated without calling propose_config_change")
+	}
+	if ok, _ := sentinelShouldNudgeForProposal("propon un cambio en network", true, false, false, "No puedo proponer cambios en el namespace network."); ok {
+		t.Fatal("must not nudge when model explicitly refused a blocked change")
+	}
+	if ok, _ := sentinelShouldNudgeForProposal("propon un cambio", true, true, false, "Borrador registrado."); ok {
+		t.Fatal("must not nudge when proposal was already recorded")
+	}
+}
+
+func TestSentinelContextToolPlanRolloutsPluralAndSpanish(t *testing.T) {
+	plan := sentinelContextToolPlan("muestrame la topologia del sitio y el estado de los ultimos rollouts o generaciones de cada nodo", SentinelCase{Source: "operator_chat", Title: "Operator session"})
+	hasTopo, hasChanges := false, false
+	for _, tool := range plan {
+		if tool == "get_topology" {
+			hasTopo = true
+		}
+		if tool == "get_recent_changes" {
+			hasChanges = true
+		}
+	}
+	if !hasTopo || !hasChanges {
+		t.Fatalf("expected both get_topology and get_recent_changes in plan %v", plan)
+	}
+}

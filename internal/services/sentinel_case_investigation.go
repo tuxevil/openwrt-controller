@@ -173,6 +173,15 @@ func isSentinelDiagnosticQuery(normalized string) bool {
 	})
 }
 
+func isSentinelExplicitProposalQuery(normalized string) bool {
+	if strings.Contains(normalized, "borrador de cambio") || strings.Contains(normalized, "config change") {
+		return true
+	}
+	return sentinelNormalizedContainsAnyTerm(normalized, []string{
+		"propon", "proponer", "propuesta", "propose", "proposal", "propose_config_change",
+	})
+}
+
 func sentinelShouldNudgeForEvidence(query string, evidenceCount, modelToolCalls int, alreadyNudged bool, replyMessage string) (bool, string) {
 	if alreadyNudged || modelToolCalls > 0 || sentinelLooksLikeRefusal(replyMessage) {
 		return false, ""
@@ -183,6 +192,16 @@ func sentinelShouldNudgeForEvidence(query string, evidenceCount, modelToolCalls 
 	}
 	if evidenceCount == 0 && isSentinelDiagnosticQuery(normalized) {
 		return true, "You have NOT retrieved any live evidence yet (0 tool calls executed and no prefetched telemetry). Do NOT claim you checked systems or fabricate a network report. Call the relevant native read-only tool(s) right now to gather real data before answering."
+	}
+	return false, ""
+}
+
+func sentinelShouldNudgeForProposal(query string, allowProposal, hasProposal, alreadyNudged bool, replyMessage string) (bool, string) {
+	if !allowProposal || hasProposal || alreadyNudged || sentinelLooksLikeRefusal(replyMessage) {
+		return false, ""
+	}
+	if isSentinelExplicitProposalQuery(normalizeSentinelQuery(query)) {
+		return true, "You have NOT invoked the native tool propose_config_change yet. Do NOT claim in text that a draft was recorded without calling propose_config_change. Call propose_config_change right now with the typed UCI parameters (device_id, config, summary, commands), or clearly refuse if the change is blocked."
 	}
 	return false, ""
 }
@@ -250,6 +269,7 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 	modelToolLimit := sentinelMaxToolCalls - sentinelCaseContextToolReserve
 	modelToolCalls := 0
 	evidenceNudged := false
+	proposalNudged := false
 	observedCalls := make(map[string]bool)
 	native := newSentinelNativeConversation(reasoningClass, prompt.String(), langDirective, routedTools, allowProposal)
 	if native != nil {
@@ -289,6 +309,15 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 		if len(envelope.ToolCalls) == 0 && native != nil {
 			if shouldNudge, nudgePrompt := sentinelShouldNudgeForEvidence(query, len(result.Evidence), modelToolCalls, evidenceNudged, envelope.Message); shouldNudge {
 				evidenceNudged = true
+				native.requireToolOnce = true
+				native.messages = append(native.messages, aiChatMessage{
+					Role:    "user",
+					Content: nudgePrompt,
+				})
+				continue
+			}
+			if shouldNudge, nudgePrompt := sentinelShouldNudgeForProposal(query, native.allowProposal, result.Proposal != nil, proposalNudged, envelope.Message); shouldNudge {
+				proposalNudged = true
 				native.requireToolOnce = true
 				native.messages = append(native.messages, aiChatMessage{
 					Role:    "user",
