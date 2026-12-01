@@ -114,7 +114,7 @@ func TelemetryHandler(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err == sql.ErrNoRows {
-			remoteIP := requestRemoteIP(r.RemoteAddr)
+			remoteIP := requestClientIP(r)
 			var legacyID string
 			legacyErr := database.Tx(r.Context()).QueryRow(`
 				SELECT id FROM `+tenantSchema+`.devices
@@ -239,7 +239,7 @@ func TelemetryHandler(w http.ResponseWriter, r *http.Request) {
 		agentVersion = v
 	}
 
-	remoteIP := requestRemoteIP(r.RemoteAddr)
+	remoteIP := requestClientIP(r)
 
 	// 1. Goroutine for PostgreSQL (upsert state and explicit model)
 	go func(devID string, state, capabilities []byte, mod string, ip string, av string, schema string) {

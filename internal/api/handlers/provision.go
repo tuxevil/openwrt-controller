@@ -69,6 +69,32 @@ func requestRemoteIP(remoteAddr string) string {
 	return remoteAddr
 }
 
+func requestClientIP(r *http.Request) string {
+	if r == nil {
+		return ""
+	}
+	remoteIP := requestRemoteIP(r.RemoteAddr)
+	if !strings.EqualFold(strings.TrimSpace(os.Getenv("TRUST_PROXY_HEADERS")), "true") {
+		return remoteIP
+	}
+	parsedRemote := net.ParseIP(remoteIP)
+	if parsedRemote == nil || (!parsedRemote.IsPrivate() && !parsedRemote.IsLoopback()) {
+		return remoteIP
+	}
+	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
+		if ip := net.ParseIP(xri); ip != nil {
+			return ip.String()
+		}
+	}
+	if xff := strings.TrimSpace(r.Header.Get("X-Forwarded-For")); xff != "" {
+		first := strings.TrimSpace(strings.Split(xff, ",")[0])
+		if ip := net.ParseIP(first); ip != nil {
+			return ip.String()
+		}
+	}
+	return remoteIP
+}
+
 // allowLegacyProvision enables the historical behaviour where a device
 // could pull config with only an X-Site-Key (no per-device token). It is
 // kept behind a feature flag so that greenfield deployments can refuse to
@@ -169,7 +195,7 @@ func GetDeviceConfigHandler(w http.ResponseWriter, r *http.Request) {
 		resolvedDeviceID, storedToken, tokenErr = resolveDeviceIdentityByToken(r.Context(), tenantSchema, token)
 	}
 	if tokenErr == sql.ErrNoRows && token == "" && allowLegacyProvision() {
-		resolvedDeviceID, storedToken, tokenErr = resolveDeviceIdentityByIP(r.Context(), tenantSchema, requestRemoteIP(r.RemoteAddr))
+		resolvedDeviceID, storedToken, tokenErr = resolveDeviceIdentityByIP(r.Context(), tenantSchema, requestClientIP(r))
 	}
 	if tokenErr == nil {
 		deviceID = resolvedDeviceID

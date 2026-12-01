@@ -79,6 +79,7 @@ services:
       - SENTINEL_ADGUARD_PASSWORD=${SENTINEL_ADGUARD_PASSWORD:-}
       - SENTINEL_MCP_IDENTITIES_FILE=${SENTINEL_MCP_IDENTITIES_FILE:-/etc/openwrt-controller/sentinel-mcp-identities.json}
       - SENTINEL_MCP_TRUST_PROXY_TLS=${SENTINEL_MCP_TRUST_PROXY_TLS:-true}
+      - TRUST_PROXY_HEADERS=${TRUST_PROXY_HEADERS:-true}
     volumes:
       - controller_certs:/app/certs
       - controller_data:/app/data

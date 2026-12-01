@@ -146,3 +146,30 @@ func TestSentinelMCPTrustProxyTLSHeader(t *testing.T) {
 		t.Fatalf("expected 200 with X-Forwarded-Proto=https, got %d %s", r.Code, r.Body)
 	}
 }
+
+func TestRequestClientIPRespectsTrustedPrivateProxy(t *testing.T) {
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3000/api/telemetry", nil)
+	req.RemoteAddr = "192.168.144.2:54321"
+	req.Header.Set("X-Real-IP", "10.128.128.3")
+	req.Header.Set("X-Forwarded-For", "10.128.128.3, 192.168.144.2")
+
+	// Disabled by default: ignores proxy headers.
+	t.Setenv("TRUST_PROXY_HEADERS", "false")
+	if got := requestClientIP(req); got != "192.168.144.2" {
+		t.Fatalf("expected RemoteAddr when TRUST_PROXY_HEADERS=false, got %q", got)
+	}
+
+	// Enabled + private proxy peer: extracts real device IP.
+	t.Setenv("TRUST_PROXY_HEADERS", "true")
+	if got := requestClientIP(req); got != "10.128.128.3" {
+		t.Fatalf("expected 10.128.128.3 behind private proxy, got %q", got)
+	}
+
+	// Public RemoteAddr must NEVER trust spoofed X-Forwarded-For/X-Real-IP.
+	pubReq := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:3000/api/telemetry", nil)
+	pubReq.RemoteAddr = "203.0.113.10:1234"
+	pubReq.Header.Set("X-Real-IP", "10.128.128.1")
+	if got := requestClientIP(pubReq); got != "203.0.113.10" {
+		t.Fatalf("public peer must not spoof client IP, got %q", got)
+	}
+}
