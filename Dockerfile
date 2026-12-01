@@ -35,8 +35,9 @@ FROM alpine:3.21.3
 
 # Runtime dependencies only. tzdata is needed for correct local-time
 # timestamps in the audit log; ca-certificates for outbound HTTPS
-# (InfluxDB over TLS, GitHub-style webhooks, etc.).
-RUN apk add --no-cache ca-certificates tzdata wget \
+# (InfluxDB over TLS, GitHub-style webhooks, etc.); iperf3 and iputils-ping
+# for Sentinel's bounded diagnostic probes.
+RUN apk add --no-cache ca-certificates tzdata wget iperf3 iputils-ping \
     && addgroup -S -g 10001 app \
     && adduser  -S -u 10001 -G app app
 
@@ -45,11 +46,12 @@ WORKDIR /app
 # Copy built assets
 COPY --from=backend-builder /out/openwrt-controller /app/openwrt-controller
 COPY --from=frontend-builder /app/web/dist           /app/web/dist
+COPY devices/agent.sh                                /app/devices/agent.sh
 
-# Ownership: the binary and the embedded SPA must be readable by the
-# non-root user. A read-only rootfs (see docker-compose) means these
-# files don't need to be writable at runtime.
-RUN chown -R app:app /app
+# Ownership: pre-create mount points owned by app:app (uid 10001) so named
+# volumes inherit non-root ownership under read_only rootfs.
+RUN mkdir -p /app/certs /app/data /etc/openwrt-controller \
+    && chown -R app:app /app /etc/openwrt-controller
 
 # Drop privileges. HEALTHCHECK runs as app, server runs as app.
 USER app:app
@@ -67,7 +69,7 @@ ENV PORT=3000 \
 # The TLS probe deliberately skips certificate validation because it runs
 # against loopback; external clients must validate the configured certificate.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=20s --retries=3 \
-    CMD if [ "$${REQUIRE_TLS:-false}" = "true" ]; then wget --no-check-certificate -qO- "https://127.0.0.1:$${HTTPS_PORT:-8443}/healthz"; else wget -qO- "http://127.0.0.1:$${PORT:-3000}/healthz"; fi || exit 1
+    CMD if [ "${REQUIRE_TLS:-false}" = "true" ]; then wget --no-check-certificate -qO- "https://127.0.0.1:${HTTPS_PORT:-8443}/healthz"; else wget -qO- "http://127.0.0.1:${PORT:-3000}/healthz"; fi || exit 1
 
 # Run application
 ENTRYPOINT ["/app/openwrt-controller"]

@@ -1,0 +1,132 @@
+# Coolify / Reverse-Proxy production Compose stack for openwrt-controller.
+#
+# TLS termination is handled by Coolify's Traefik proxy (forwarding to internal
+# port 3000). No host ports or fixed container names are published so multiple
+# services can coexist safely on the host. All secrets and deployment-specific
+# values are injected via Coolify environment variables.
+
+services:
+  openwrt-controller:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    cap_add:
+      - NET_BIND_SERVICE
+      - NET_RAW
+    expose:
+      - "3000"
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1:${PORT:-3000}/healthz || exit 1"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 25s
+    environment:
+      - PORT=${PORT:-3000}
+      - DATABASE_URL=postgres://postgres:${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}@postgres:5432/openwrthub
+      - INFLUX_URL=http://influxdb:8086
+      - INFLUX_ORG=${INFLUX_ORG:-openwrthub}
+      - INFLUX_BUCKET=${INFLUX_BUCKET:-telemetry}
+      - INFLUX_TOKEN=${INFLUX_TOKEN:?INFLUX_TOKEN required}
+      - JWT_SECRET=${JWT_SECRET:?JWT_SECRET required}
+      - REQUIRE_TLS=${REQUIRE_TLS:-false}
+      - WS_ALLOWED_ORIGINS=${WS_ALLOWED_ORIGINS:-}
+      - SURVEY_PUBLIC_URL=${SURVEY_PUBLIC_URL:-}
+      - ALLOW_LEGACY_PROVISION=${ALLOW_LEGACY_PROVISION:-false}
+      - AI_ENGINE_ENCRYPTION_KEY=${AI_ENGINE_ENCRYPTION_KEY:-}
+      - AGENT_UPDATE_SIGNING_KEY=${AGENT_UPDATE_SIGNING_KEY:-}
+      - CARTO_API_KEY=${CARTO_API_KEY:-}
+      - CONTROLLER_SSH_ALLOW_GROUP_READ=${CONTROLLER_SSH_ALLOW_GROUP_READ:-0}
+      - SENTINEL_OFFGRID=${SENTINEL_OFFGRID:-false}
+      - SENTINEL_DEFAULT_LANGUAGE=${SENTINEL_DEFAULT_LANGUAGE:-}
+      - SENTINEL_ROUTINE_BASE_URL=${SENTINEL_ROUTINE_BASE_URL:-}
+      - SENTINEL_ROUTINE_MODEL=${SENTINEL_ROUTINE_MODEL:-}
+      - SENTINEL_ROUTINE_API_KEY=${SENTINEL_ROUTINE_API_KEY:-}
+      - SENTINEL_ROUTINE_LOCAL=${SENTINEL_ROUTINE_LOCAL:-}
+      - SENTINEL_ROUTINE_TOOL_MODE=${SENTINEL_ROUTINE_TOOL_MODE:-native_tools}
+      - SENTINEL_ROUTINE_ENABLE_THINKING=${SENTINEL_ROUTINE_ENABLE_THINKING:-}
+      - SENTINEL_ROUTINE_CONTEXT_BUDGET=${SENTINEL_ROUTINE_CONTEXT_BUDGET:-16384}
+      - SENTINEL_DEEP_RCA_BASE_URL=${SENTINEL_DEEP_RCA_BASE_URL:-}
+      - SENTINEL_DEEP_RCA_MODEL=${SENTINEL_DEEP_RCA_MODEL:-}
+      - SENTINEL_DEEP_RCA_API_KEY=${SENTINEL_DEEP_RCA_API_KEY:-}
+      - SENTINEL_DEEP_RCA_LOCAL=${SENTINEL_DEEP_RCA_LOCAL:-}
+      - SENTINEL_DEEP_RCA_TOOL_MODE=${SENTINEL_DEEP_RCA_TOOL_MODE:-native_tools}
+      - SENTINEL_DEEP_RCA_ENABLE_THINKING=${SENTINEL_DEEP_RCA_ENABLE_THINKING:-}
+      - SENTINEL_DEEP_RCA_CONTEXT_BUDGET=${SENTINEL_DEEP_RCA_CONTEXT_BUDGET:-16384}
+      - SENTINEL_CURATION_BASE_URL=${SENTINEL_CURATION_BASE_URL:-}
+      - SENTINEL_CURATION_MODEL=${SENTINEL_CURATION_MODEL:-}
+      - SENTINEL_CURATION_API_KEY=${SENTINEL_CURATION_API_KEY:-}
+      - SENTINEL_CURATION_LOCAL=${SENTINEL_CURATION_LOCAL:-}
+      - SENTINEL_CURATION_ENABLE_THINKING=${SENTINEL_CURATION_ENABLE_THINKING:-}
+      - SENTINEL_FRONTIER_BASE_URL=${SENTINEL_FRONTIER_BASE_URL:-}
+      - SENTINEL_FRONTIER_MODEL=${SENTINEL_FRONTIER_MODEL:-}
+      - SENTINEL_FRONTIER_API_KEY=${SENTINEL_FRONTIER_API_KEY:-}
+      - SENTINEL_FRONTIER_LOCAL=${SENTINEL_FRONTIER_LOCAL:-}
+      - SENTINEL_FRONTIER_ENABLE_THINKING=${SENTINEL_FRONTIER_ENABLE_THINKING:-}
+      - SENTINEL_AUTO_CURATION=${SENTINEL_AUTO_CURATION:-false}
+      - SENTINEL_AUTO_FRONTIER_ESCALATION=${SENTINEL_AUTO_FRONTIER_ESCALATION:-false}
+      - SENTINEL_AUTO_INVESTIGATE_MIN_SEVERITY=${SENTINEL_AUTO_INVESTIGATE_MIN_SEVERITY:-HIGH}
+      - SENTINEL_AUTO_INVESTIGATE_COOLDOWN_MINUTES=${SENTINEL_AUTO_INVESTIGATE_COOLDOWN_MINUTES:-60}
+      - SENTINEL_ADGUARD_URL=${SENTINEL_ADGUARD_URL:-}
+      - SENTINEL_ADGUARD_USERNAME=${SENTINEL_ADGUARD_USERNAME:-}
+      - SENTINEL_ADGUARD_PASSWORD=${SENTINEL_ADGUARD_PASSWORD:-}
+      - SENTINEL_MCP_IDENTITIES_FILE=${SENTINEL_MCP_IDENTITIES_FILE:-/etc/openwrt-controller/sentinel-mcp-identities.json}
+    volumes:
+      - controller_certs:/app/certs
+      - controller_data:/app/data
+      - controller_mcp:/etc/openwrt-controller
+    depends_on:
+      postgres:
+        condition: service_healthy
+      influxdb:
+        condition: service_healthy
+    restart: unless-stopped
+
+  postgres:
+    image: postgres:15.13-alpine
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d openwrthub"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    environment:
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD required}
+      POSTGRES_DB: openwrthub
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    restart: unless-stopped
+
+  influxdb:
+    image: influxdb:2.7.10-alpine
+    healthcheck:
+      test: ["CMD", "wget", "-qO-", "http://127.0.0.1:8086/health"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 30s
+    environment:
+      DOCKER_INFLUXDB_INIT_MODE: setup
+      DOCKER_INFLUXDB_INIT_USERNAME: admin
+      DOCKER_INFLUXDB_INIT_PASSWORD: ${INFLUXDB_PASSWORD:?INFLUXDB_PASSWORD required}
+      DOCKER_INFLUXDB_INIT_ORG: ${INFLUX_ORG:-openwrthub}
+      DOCKER_INFLUXDB_INIT_BUCKET: ${INFLUX_BUCKET:-telemetry}
+      DOCKER_INFLUXDB_INIT_ADMIN_TOKEN: ${INFLUX_TOKEN:?INFLUX_TOKEN required}
+    volumes:
+      - influxdata:/var/lib/influxdb2
+    restart: unless-stopped
+
+volumes:
+  pgdata:
+  influxdata:
+  controller_certs:
+  controller_data:
+  controller_mcp:
