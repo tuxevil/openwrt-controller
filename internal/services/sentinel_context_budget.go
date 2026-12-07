@@ -6,13 +6,51 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 )
 
 const (
-	sentinelDefaultContextBudget = 16384
-	sentinelMinContextBudget     = 4096
-	sentinelOutputTokenReserve   = 2048
+	sentinelDefaultContextBudget        = 16384
+	sentinelMinContextBudget            = 4096
+	sentinelOutputTokenReserve          = 2048
+	sentinelDefaultCompiledContextCap   = 16384
+	sentinelDefaultInvestigationTimeout = 180 * time.Second
+	sentinelMinInvestigationTimeout     = 30 * time.Second
+	sentinelMaxInvestigationTimeout     = 900 * time.Second
 )
+
+func sentinelInvestigationTimeout(getenv func(string) string) time.Duration {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	raw := strings.TrimSpace(getenv("SENTINEL_INVESTIGATION_TIMEOUT_SECONDS"))
+	if raw == "" {
+		return sentinelDefaultInvestigationTimeout
+	}
+	secs, err := strconv.Atoi(raw)
+	if err != nil || secs <= 0 {
+		return sentinelDefaultInvestigationTimeout
+	}
+	d := time.Duration(secs) * time.Second
+	if d < sentinelMinInvestigationTimeout {
+		return sentinelMinInvestigationTimeout
+	}
+	if d > sentinelMaxInvestigationTimeout {
+		return sentinelMaxInvestigationTimeout
+	}
+	return d
+}
+
+func sentinelCompiledContextBudget(contextBudget int, catalog []map[string]any, systemPrompt string) int {
+	maxCompiled := contextBudget - sentinelOutputTokenReserve - estimateSentinelCatalogTokens(catalog) - estimateSentinelTokens(systemPrompt) - 512
+	if maxCompiled > sentinelDefaultCompiledContextCap {
+		maxCompiled = sentinelDefaultCompiledContextCap
+	}
+	if maxCompiled < 1024 {
+		maxCompiled = 1024
+	}
+	return maxCompiled
+}
 
 func sentinelContextBudgetForClass(class SentinelReasoningClass, getenv func(string) string) int {
 	if getenv == nil {

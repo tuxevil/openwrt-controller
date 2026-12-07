@@ -458,7 +458,14 @@ func sentinelContextToolArguments(toolName string, item SentinelCase) json.RawMe
 		args["device_id"] = item.DeviceID
 	}
 	if _, ok := descriptor.InputSchema.Properties["limit"]; ok {
-		args["limit"] = 50
+		switch toolName {
+		case "get_incidents":
+			args["limit"] = 15
+		case "search_logs", "get_recent_changes":
+			args["limit"] = 25
+		default:
+			args["limit"] = 50
+		}
 	}
 	encoded, _ := json.Marshal(args)
 	return encoded

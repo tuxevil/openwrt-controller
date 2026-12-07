@@ -5,9 +5,9 @@ import (
 	"encoding/json"
 	"fmt"
 	"log"
+	"os"
 	"regexp"
 	"strings"
-	"time"
 )
 
 const (
@@ -147,7 +147,7 @@ func runSentinelInvestigationForSite(schema string, history []SentinelStoredMess
 	result := SentinelInvestigationResult{}
 	prompt := buildSentinelInvestigationPromptForSite(history, query, siteID)
 	toolBudget := NewSentinelToolBudget()
-	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Minute)
+	ctx, cancel := context.WithTimeout(context.Background(), sentinelInvestigationTimeout(os.Getenv))
 	defer cancel()
 
 	if isSentinelHardwareQuery(query) && strings.TrimSpace(siteID) != "" {

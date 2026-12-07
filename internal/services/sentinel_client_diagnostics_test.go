@@ -1,10 +1,14 @@
 package services
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"regexp"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/DATA-DOG/go-sqlmock"
 
@@ -153,5 +157,113 @@ func TestSentinelPromptGuidesClientLogTroubleshootingAndLanguage(t *testing.T) {
 	}
 	if got := sentinelResponseLanguageInstruction("Why is client 3c:28:6d:0f:85:db failing DHCP?"); strings.Contains(got, "ESPAÑOL") {
 		t.Fatalf("explicit English query should still stay English even with SENTINEL_DEFAULT_LANGUAGE=es, got %q", got)
+	}
+}
+
+func TestSentinelSiteClientsContextPrioritizesWirelessAndAvoidsTruncation(t *testing.T) {
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := database.DB
+	database.DB = db
+	t.Cleanup(func() {
+		database.DB = previous
+		_ = db.Close()
+	})
+
+	arpEntries := make([]map[string]any, 0, 75)
+	for i := 0; i < 75; i++ {
+		// Locally administered MACs (second hex digit 2/6/A/E) mixed with regular MACs.
+		arpEntries = append(arpEntries, map[string]any{
+			"mac": fmt.Sprintf("02:00:00:00:%02x:%02x", i/256, i%256),
+			"ip":  fmt.Sprintf("10.128.128.%d", 100+(i%150)),
+		})
+	}
+	wirelessStations := map[string]any{
+		"phy2-ap0": []map[string]any{
+			{"mac": "ff:ee:dd:cc:bb:01"},
+			{"mac": "ff:ee:dd:cc:bb:02"},
+		},
+	}
+	stateBytes, _ := json.Marshal(map[string]any{
+		"arp_table":         arpEntries,
+		"wireless_stations": wirelessStations,
+	})
+
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT id, state_json FROM tenant_demo.devices")).
+		WithArgs("site-1", 1000).
+		WillReturnRows(sqlmock.NewRows([]string{"id", "state_json"}).AddRow("e8:9f:80:14:69:c5", stateBytes))
+	// LoadNetworkIdentityDirectory queries devices, client_hostnames, and client_trust_rules; return empty/no-error gracefully.
+	mock.ExpectQuery("FROM tenant_demo\\.devices").WillReturnRows(sqlmock.NewRows([]string{"id", "name", "state_json"}))
+
+	res, err := getSentinelSiteClientsContext(context.Background(), "tenant_demo", "site-1", 50)
+	if err != nil {
+		t.Fatalf("getSentinelSiteClientsContext failed: %v", err)
+	}
+	encoded := encodeSentinelToolResult(res)
+	if strings.Contains(encoded, `"truncated_result"`) {
+		t.Fatalf("get_site_clients output exceeded sentinelMaxResultLen (%d bytes) and was truncated: %d bytes", sentinelMaxResultLen, len(encoded))
+	}
+	if strings.Contains(encoded, `"vendor_note"`) {
+		t.Fatalf("bulk get_site_clients must not repeat verbose vendor_note strings: %s", encoded)
+	}
+	if res["wireless_clients"] != 2 {
+		t.Fatalf("wireless_clients = %v, want 2", res["wireless_clients"])
+	}
+	identities, ok := res["client_identities"].([]map[string]interface{})
+	if !ok || len(identities) < 2 {
+		t.Fatalf("unexpected client_identities: %#v", res["client_identities"])
+	}
+	if identities[0]["active_wireless"] != true || identities[1]["active_wireless"] != true {
+		t.Fatalf("expected active_wireless clients prioritized first, got %#v and %#v", identities[0], identities[1])
+	}
+}
+
+func TestSentinelIncidentsPrefetchLimitAndOpenFirstOrdering(t *testing.T) {
+	rawArgs := sentinelContextToolArguments("get_incidents", SentinelCase{SiteID: "site-1"})
+	var args map[string]any
+	if err := json.Unmarshal(rawArgs, &args); err != nil {
+		t.Fatal(err)
+	}
+	if lim, ok := args["limit"].(float64); !ok || lim > 20 {
+		t.Fatalf("get_incidents prefetch limit = %v, want <= 20 to keep turn-1 prompt lean", args["limit"])
+	}
+
+	db, mock, err := sqlmock.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous := database.DB
+	database.DB = db
+	t.Cleanup(func() {
+		database.DB = previous
+		_ = db.Close()
+	})
+
+	now := time.Now().UTC()
+	mock.ExpectQuery(`ORDER BY CASE WHEN i\.status = 'OPEN' THEN 0 ELSE 1 END, i\.created_at DESC LIMIT \$2`).
+		WithArgs("site-1", 15).
+		WillReturnRows(sqlmock.NewRows([]string{
+			"id", "site_id", "device_id", "incident_type", "severity", "status", "created_at", "resolved_at", "device_name",
+		}).AddRow("inc-1", "site-1", "78:8a:20:2c:c1:12", "SIGNAL_CRITICAL", "CRITICAL", "OPEN", now, nil, "uapmesh"))
+
+	out, err := sentinelGetIncidentsTool(context.Background(), sentinelToolInvocation{
+		Schema: "tenant_demo",
+		Args:   map[string]interface{}{"site_id": "site-1"},
+		Limit:  15,
+	})
+	if err != nil {
+		t.Fatalf("sentinelGetIncidentsTool failed: %v", err)
+	}
+	rows, ok := out.([]map[string]interface{})
+	if !ok || len(rows) != 1 {
+		t.Fatalf("unexpected incidents output: %#v", out)
+	}
+	if _, hasSiteID := rows[0]["site_id"]; hasSiteID {
+		t.Fatalf("redundant per-row site_id should be omitted when scoped by site_id: %#v", rows[0])
+	}
+	if _, hasResolved := rows[0]["resolved_at"]; hasResolved {
+		t.Fatalf("nil resolved_at should be omitted for OPEN incidents: %#v", rows[0])
 	}
 }

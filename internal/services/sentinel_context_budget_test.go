@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestSentinelContextBudgetEnvParsing(t *testing.T) {
@@ -113,5 +114,33 @@ func TestCompactSentinelCompiledContextPass3TargetsLargestLiveObservationFirst(t
 	}
 	if !strings.Contains(string(compiled.Items[2].Data), `"compacted":true`) {
 		t.Fatalf("largest live_observation get_device_status should be compacted: %s", compiled.Items[2].Data)
+	}
+}
+
+func TestSentinelInvestigationTimeoutEnvParsing(t *testing.T) {
+	if got := sentinelInvestigationTimeout(func(string) string { return "" }); got != 180*time.Second {
+		t.Fatalf("default timeout = %s, want 180s", got)
+	}
+	if got := sentinelInvestigationTimeout(func(string) string { return "300" }); got != 300*time.Second {
+		t.Fatalf("300s timeout = %s, want 300s", got)
+	}
+	if got := sentinelInvestigationTimeout(func(string) string { return "5" }); got != 30*time.Second {
+		t.Fatalf("min-clamped timeout = %s, want 30s", got)
+	}
+	if got := sentinelInvestigationTimeout(func(string) string { return "9999" }); got != 900*time.Second {
+		t.Fatalf("max-clamped timeout = %s, want 900s", got)
+	}
+	if got := sentinelInvestigationTimeout(func(string) string { return "invalid" }); got != 180*time.Second {
+		t.Fatalf("invalid timeout = %s, want 180s", got)
+	}
+}
+
+func TestSentinelCompiledContextCapRespectsCeilingWhenNativeBudgetIsLarge(t *testing.T) {
+	got := sentinelCompiledContextBudget(49152, nil, "sys")
+	if got > sentinelDefaultCompiledContextCap {
+		t.Fatalf("compiled context cap = %d, want <= %d even when native budget is 49152", got, sentinelDefaultCompiledContextCap)
+	}
+	if got != sentinelDefaultCompiledContextCap {
+		t.Fatalf("compiled context cap = %d, want %d", got, sentinelDefaultCompiledContextCap)
 	}
 }

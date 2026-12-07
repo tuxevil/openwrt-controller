@@ -223,7 +223,7 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 			"stop_reason", result.StopReason, "rounds", result.Rounds, "tool_calls", result.ToolCalls,
 			"tokens", result.TokensUsed, "duration_ms", time.Since(started).Milliseconds())
 	}()
-	ctx, cancel := context.WithTimeout(parent, 3*time.Minute)
+	ctx, cancel := context.WithTimeout(parent, sentinelInvestigationTimeout(os.Getenv))
 	defer cancel()
 	toolBudget := NewSentinelToolBudget()
 
@@ -247,10 +247,7 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 	allowProposal := sentinelQueryAllowsProposalTool(reasoningClass, query)
 	contextBudget := sentinelContextBudgetForClass(reasoningClass, os.Getenv)
 	routedCatalog := sentinelNativeCatalogForNames(routedTools, allowProposal)
-	maxCompiledTokens := contextBudget - sentinelOutputTokenReserve - estimateSentinelCatalogTokens(routedCatalog) - estimateSentinelTokens(sentinelNativeSystemPrompt(allowProposal)) - 512
-	if maxCompiledTokens < 1024 {
-		maxCompiledTokens = 1024
-	}
+	maxCompiledTokens := sentinelCompiledContextBudget(contextBudget, routedCatalog, sentinelNativeSystemPrompt(allowProposal))
 	compactSentinelCompiledContext(&compiled, maxCompiledTokens)
 
 	langDirective := sentinelResponseLanguageInstructionForCase(caseItem, query)

@@ -1009,7 +1009,7 @@ func sentinelGetIncidentsTool(ctx context.Context, invocation sentinelToolInvoca
 	if len(conditions) > 0 {
 		query += " WHERE " + strings.Join(conditions, " AND ")
 	}
-	query += " ORDER BY i.created_at DESC"
+	query += " ORDER BY CASE WHEN i.status = 'OPEN' THEN 0 ELSE 1 END, i.created_at DESC"
 	if deviceID == "" {
 		params = append(params, limit)
 		query += fmt.Sprintf(" LIMIT $%d", len(params))
@@ -1027,7 +1027,22 @@ func sentinelGetIncidentsTool(ctx context.Context, invocation sentinelToolInvoca
 		if err := rows.Scan(&id, &site, &device, &kind, &severity, &status, &created, &resolved, &deviceName); err != nil {
 			continue
 		}
-		out = append(out, map[string]interface{}{"id": id, "site_id": site, "device_id": device, "device_name": deviceName, "incident_type": kind, "severity": severity, "status": status, "created_at": created.UTC().Format(time.RFC3339), "resolved_at": nullableTime(resolved)})
+		row := map[string]interface{}{
+			"id":            id,
+			"device_id":     device,
+			"device_name":   deviceName,
+			"incident_type": kind,
+			"severity":      severity,
+			"status":        status,
+			"created_at":    created.UTC().Format(time.RFC3339),
+		}
+		if siteID == "" && site != "" {
+			row["site_id"] = site
+		}
+		if resolved.Valid {
+			row["resolved_at"] = resolved.Time.UTC().Format(time.RFC3339)
+		}
+		out = append(out, row)
 	}
 	return out, rows.Err()
 }
@@ -1315,39 +1330,45 @@ func getSentinelSiteClientsContext(ctx context.Context, schema, siteID string, l
 	}
 
 	identityDirectory, _ := database.LoadNetworkIdentityDirectory(schema, siteID)
-	macs := make([]string, 0, len(clients))
-	for mac := range clients {
-		macs = append(macs, mac)
-	}
-	sort.Strings(macs)
-	clientIdentities := make([]map[string]interface{}, 0, len(macs))
-	trustedClients := make([]map[string]interface{}, 0)
 	now := time.Now()
-	const maxIdentityDetails = 100
-	for _, mac := range macs {
+	type clientCandidate struct {
+		mac      string
+		priority int
+		entry    map[string]interface{}
+		trusted  bool
+		trustRow map[string]interface{}
+	}
+	candidates := make([]clientCandidate, 0, len(clients))
+	for mac, sources := range clients {
 		identity, found := database.ResolveNetworkIdentity(identityDirectory, mac)
 		if !found {
 			identity = database.NetworkIdentity{SiteID: siteID, MAC: mac, Kind: "client"}
 		}
 		trusted := identity.IsTrusted(now)
-		sources := clients[mac]
 		connType := classifySentinelClientConnection(sources)
 		vendorInfo := database.LookupMACVendor(mac)
+		label := identity.DisplayLabel()
 		entry := map[string]interface{}{
-			"mac":                  mac,
-			"name":                 identity.DisplayLabel(),
-			"ip":                   identity.IP,
-			"uplink":               identity.UplinkLabel,
-			"connection_type":      connType,
-			"active_wireless":      connType == "wireless",
-			"observed_in":          sortedSentinelClientSources(sources),
-			"trusted":              trusted,
-			"locally_administered": vendorInfo.LocallyAdministered,
+			"mac":             mac,
+			"name":            label,
+			"connection_type": connType,
+			"active_wireless": connType == "wireless",
+			"observed_in":     sortedSentinelClientSources(sources),
+		}
+		if identity.IP != "" {
+			entry["ip"] = identity.IP
+		}
+		if identity.UplinkLabel != "" {
+			entry["uplink"] = identity.UplinkLabel
+		}
+		if vendorInfo.LocallyAdministered {
+			entry["locally_administered"] = true
 		}
 		if vendorInfo.Vendor != "" {
 			entry["vendor"] = vendorInfo.Vendor
-		} else if vendorInfo.LocallyAdministered {
-			entry["vendor_note"] = vendorInfo.Note
+		}
+		if trusted {
+			entry["trusted"] = true
 		}
 		if identity.TrustLabel != "" {
 			entry["trust_label"] = identity.TrustLabel
@@ -1358,11 +1379,47 @@ func getSentinelSiteClientsContext(ctx context.Context, schema, siteID string, l
 		if identity.TrustExpiresAt != nil {
 			entry["trust_expires_at"] = identity.TrustExpiresAt.UTC().Format(time.RFC3339)
 		}
-		if len(clientIdentities) < maxIdentityDetails {
-			clientIdentities = append(clientIdentities, entry)
+
+		// Prioritize active wireless, then trusted, then named/IP cached, then lease-only.
+		priority := 3
+		switch {
+		case connType == "wireless":
+			priority = 0
+		case trusted:
+			priority = 1
+		case connType == "wired_or_cached":
+			priority = 2
 		}
-		if trusted && len(trustedClients) < maxIdentityDetails {
-			trustedClients = append(trustedClients, entry)
+		var trustRow map[string]interface{}
+		if trusted {
+			trustRow = map[string]interface{}{"mac": mac, "name": label}
+			if identity.IP != "" {
+				trustRow["ip"] = identity.IP
+			}
+			if identity.TrustLabel != "" {
+				trustRow["trust_label"] = identity.TrustLabel
+			}
+		}
+		candidates = append(candidates, clientCandidate{
+			mac: mac, priority: priority, entry: entry, trusted: trusted, trustRow: trustRow,
+		})
+	}
+	sort.Slice(candidates, func(i, j int) bool {
+		if candidates[i].priority != candidates[j].priority {
+			return candidates[i].priority < candidates[j].priority
+		}
+		return candidates[i].mac < candidates[j].mac
+	})
+
+	const maxIdentityDetails = 50
+	clientIdentities := make([]map[string]interface{}, 0, maxIdentityDetails)
+	trustedClients := make([]map[string]interface{}, 0)
+	for _, c := range candidates {
+		if len(clientIdentities) < maxIdentityDetails {
+			clientIdentities = append(clientIdentities, c.entry)
+		}
+		if c.trusted && len(trustedClients) < maxIdentityDetails {
+			trustedClients = append(trustedClients, c.trustRow)
 		}
 	}
 	return map[string]interface{}{
@@ -1373,7 +1430,7 @@ func getSentinelSiteClientsContext(ctx context.Context, schema, siteID string, l
 		"cached_or_lease_only_clients": leaseOnly,
 		"devices_reporting":            devicesReporting,
 		"client_identities":            clientIdentities,
-		"client_identities_omitted":    len(macs) - len(clientIdentities),
+		"client_identities_omitted":    len(candidates) - len(clientIdentities),
 		"trusted_clients":              trustedClients,
 		"source":                       "device state_json telemetry snapshots",
 		"observation_note":             "active_wireless=true means currently associated on an AP radio. Entries with connection_type='wired_or_cached' or 'dhcp_lease_only' may be wired hosts OR stale ARP/bridge/DHCP caches from disconnected or failing Wi-Fi clients; verify with search_logs before concluding a client is connected.",

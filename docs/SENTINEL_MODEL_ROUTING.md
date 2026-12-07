@@ -135,8 +135,13 @@ En modo `native_tools`:
   humana, y nunca expuesta en `/api/sentinel/mcp`).
 - El presupuesto de contexto por ruta se controla con
   `SENTINEL_ROUTINE_CONTEXT_BUDGET` y `SENTINEL_DEEP_RCA_CONTEXT_BUDGET`
-  (por defecto `16384` tokens), compactando historial/evidencia antigua con
-  preservación de `evidence_id` y `trust_class` sin alterar la última ronda.
+  (por defecto `16384` tokens; para modelos MoE con ventana amplia como
+  `Qwen4-35B-A3B` en `llama.cpp` se recomienda `49152`/`65536` para
+  preservar el KV prefix cache entre rondas de herramientas). El contexto
+  inicial compilado (`CASE_CONTEXT_JSON`) se acota a `16384` tokens para
+  mantener un prefill rápido en la ronda 1.
+- El timeout por investigación es configurable con
+  `SENTINEL_INVESTIGATION_TIMEOUT_SECONDS` (por defecto `180`, rango `30`–`900`).
 - Las investigaciones automáticas (`source != "operator_chat"`) respetan
   `SENTINEL_DEFAULT_LANGUAGE` (ej. `es`) incluso cuando el título del incidente
   está en inglés.
