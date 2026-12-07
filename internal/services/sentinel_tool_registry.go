@@ -415,6 +415,47 @@ var sentinelToolRegistry = newSentinelToolRegistry([]sentinelRegisteredTool{
 		}(),
 		handler: sentinelRunIperf3TestTool,
 	},
+	{
+		descriptor: sentinelToolDescriptor(
+			"query_telemetry_history", "observability",
+			"Query historical time-series telemetry from InfluxDB (CPU load, RAM free, RX/TX Mbps, signal dBm, or Starlink RTT/loss) over 1h, 6h, 24h, or 7d.",
+			SentinelToolScopeSite, SentinelToolCostLow, 6000, 4,
+			map[string]SentinelToolSchemaProperty{
+				"site_id":     sentinelStringProperty("Site identifier", "sentinel_identifier", 128),
+				"device_id":   sentinelStringProperty("Optional managed router name, MAC, or IP", "", 128),
+				"measurement": sentinelStringProperty("Metric group: device_metrics (default) or starlink_health", "", 32),
+				"range":       sentinelStringProperty("Time window: 1h (default), 6h, 24h, or 7d", "", 16),
+			},
+			SentinelToolSchema{Type: "object", Description: "Historical telemetry summary (min/avg/max/latest) and downsampled points.", AdditionalProperties: true},
+		),
+		handler: sentinelQueryTelemetryHistoryTool,
+	},
+	{
+		descriptor: sentinelToolDescriptor(
+			"get_device_drift", "change_history",
+			"Compare a managed router's desired controller configuration and generation against its live observed state and UCI namespaces.",
+			SentinelToolScopeSite, SentinelToolCostMedium, 8000, 3,
+			map[string]SentinelToolSchemaProperty{
+				"site_id":   sentinelStringProperty("Site identifier", "sentinel_identifier", 128),
+				"device_id": sentinelStringProperty("Managed router name, MAC, or IP (defaults to site gateway)", "", 128),
+			},
+			SentinelToolSchema{Type: "object", Description: "Read-only configuration drift summary.", AdditionalProperties: true},
+		),
+		handler: sentinelGetDeviceDriftTool,
+	},
+	{
+		descriptor: sentinelToolDescriptor(
+			"get_wifi_survey_summary", "observability",
+			"Read recent Wi-Fi site surveys (wifi_surveys) with point counts, average RSSI, and weak-signal zones.",
+			SentinelToolScopeSite, SentinelToolCostLow, 4000, 3,
+			map[string]SentinelToolSchemaProperty{
+				"site_id": sentinelStringProperty("Site identifier", "sentinel_identifier", 128),
+				"limit":   sentinelIntegerProperty("Maximum surveys (default 5)", 1, 20),
+			},
+			SentinelToolSchema{Type: "object", Description: "Recent Wi-Fi survey summaries.", AdditionalProperties: true},
+		),
+		handler: sentinelGetWiFiSurveySummaryTool,
+	},
 })
 
 func sentinelToolDescriptor(name, category, description string, scope SentinelToolScope, cost SentinelToolCostHint, timeoutMillis, maxCalls int, inputProperties map[string]SentinelToolSchemaProperty, output SentinelToolSchema) SentinelToolDescriptor {

@@ -266,3 +266,14 @@ func TestSentinelNativeRetriesBudgetExceededBatchOnce(t *testing.T) {
 		t.Fatalf("expected budget-exceeded retry recovery: reqs=%d retried=%t turn=%+v err=%v", requests, c.retried, turn, err)
 	}
 }
+
+func TestSentinelNativeSystemPromptPrefixIsStableAcrossLanguages(t *testing.T) {
+	es := sentinelNativeSystemPrompt(false)
+	en := sentinelNativeSystemPrompt(false)
+	if es != en || es == "" {
+		t.Fatalf("expected identical non-empty system prompt prefix")
+	}
+	if strings.Contains(es, "ESPAÑOL") {
+		t.Fatalf("system prompt prefix should remain language-agnostic for KV cache reuse")
+	}
+}

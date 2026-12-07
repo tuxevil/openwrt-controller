@@ -142,12 +142,21 @@ func OpenIncident(schema, incidentType, deviceID, siteID, severity string) {
 	// Keep the deterministic incident alert, then let Sentinel investigate it
 	// asynchronously with read-only tools. The investigation can produce an
 	// approval-gated proposal, but it never mutates the device here.
+	originEvidence := map[string]interface{}{
+		"incident_type": incidentType,
+		"severity":      severity,
+		"device_id":     deviceID,
+	}
+	if severity == "HIGH" || severity == "CRITICAL" {
+		if rf, rfErr := sentinelGetRFSpectrumTool(context.Background(), sentinelToolInvocation{
+			Schema: schema,
+			Args:   map[string]interface{}{"site_id": siteID},
+		}); rfErr == nil {
+			originEvidence["rf_snapshot"] = rf
+		}
+	}
 	if caseID, caseErr := OpenSentinelCase(schema, "incident", siteID, deviceID, severity,
-		incidentType+" on "+deviceID, msg, map[string]interface{}{
-			"incident_type": incidentType,
-			"severity":      severity,
-			"device_id":     deviceID,
-		}); caseErr == nil {
+		incidentType+" on "+deviceID, msg, originEvidence); caseErr == nil {
 		QueueAutoSentinelCaseInvestigation(schema, caseID, severity, "incident:"+deviceID+":"+incidentType)
 	} else {
 		log.Printf("[SENTINEL_AI] failed to persist incident case: %v", caseErr)

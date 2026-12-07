@@ -97,17 +97,17 @@ func selectSentinelNativeTools(query string, item SentinelCase, trustedSkillTool
 		"senal", "signal", "signal_critical", "usteer", "hostapd", "ap", "aps", "802", "ssid",
 	}) {
 		matchedDomain = true
-		add("get_rf_spectrum", "get_wifi_config_summary", "search_logs", "get_site_clients")
+		add("get_rf_spectrum", "get_wifi_config_summary", "get_wifi_survey_summary", "search_logs", "get_site_clients")
 	}
 
 	// 4. WAN / Starlink / WireGuard / Connectivity.
 	if sentinelNormalizedContainsAnyTerm(normalized, []string{
-		"wan", "starlink", "wireguard", "vpn", "mwan3", "tunel", "tunnel", "vps",
+		"wan", "starlink", "wireguard", "tailscale", "sqm", "cake", "vpn", "mwan3", "tunel", "tunnel", "vps",
 		"internet", "gateway", "latencia", "latency", "packet", "loss", "perdida",
 		"corte", "cortes", "caido", "offline", "online", "conectividad", "conexion", "connectivity",
 	}) {
 		matchedDomain = true
-		add("get_wan_health", "ping_host", "traceroute_host", "dns_lookup")
+		add("get_wan_health", "query_telemetry_history", "ping_host", "traceroute_host", "dns_lookup")
 	}
 
 	// 5. DNS / AdGuardHome.
@@ -155,10 +155,10 @@ func selectSentinelNativeTools(query string, item SentinelCase, trustedSkillTool
 		"topology", "topologia", "nodo", "nodos", "node", "nodes",
 		"change", "changes", "cambio", "cambios", "rollout", "rollouts", "drift",
 		"generation", "generations", "generacion", "generaciones", "despliegue", "despliegues",
-		"nota", "notas", "note", "notes", "cpu_overload", "overload",
+		"nota", "notas", "note", "notes", "cpu_overload", "overload", "historia", "historico", "history", "ayer", "anoche",
 	}) {
 		matchedDomain = true
-		add("get_topology", "get_recent_changes", "get_notes", "search_logs")
+		add("get_topology", "get_recent_changes", "get_device_drift", "query_telemetry_history", "get_notes", "search_logs")
 	}
 
 	// Balanced fallback when no specialized domain matched.

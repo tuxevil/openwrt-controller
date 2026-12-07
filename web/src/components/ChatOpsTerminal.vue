@@ -19,6 +19,7 @@ const history = ref([
   { type: 'system', text: 'SENTINEL OPERATOR ONLINE. Awaiting infrastructure directive...' }
 ])
 const isProcessing = ref(false)
+const progressMessage = ref('Investigating infrastructure evidence...')
 const conversationId = ref(localStorage.getItem('sentinel_conversation_id') || '')
 const activeSiteId = computed(() => {
   const siteID = route?.params?.site_id
@@ -59,6 +60,9 @@ async function waitForSentinelRun(runId) {
   for (let attempt = 0; attempt < 180; attempt += 1) {
     const res = await api.client.get(`/sentinel/runs/${runId}`)
     const run = res.data
+    if (run.progress) {
+      progressMessage.value = run.progress
+    }
     if (run.status === 'COMPLETED') {
       return {
         data: {
@@ -291,7 +295,7 @@ function renderTable(rows) {
         </div>
         
         <div v-if="isProcessing" class="text-neon-cyan text-sm flex items-center gap-2 animate-pulse">
-          <span class="opacity-70">[SENTINEL]</span> <span>Investigating infrastructure evidence...</span>
+          <span class="opacity-70">[SENTINEL]</span> <span>{{ progressMessage }}</span>
         </div>
       </div>
 

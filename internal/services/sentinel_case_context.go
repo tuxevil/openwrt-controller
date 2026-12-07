@@ -11,6 +11,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -115,7 +116,33 @@ type SentinelCompiledContext struct {
 
 type SentinelRunView struct {
 	SentinelRun
-	CaseID string `json:"case_id,omitempty"`
+	CaseID   string `json:"case_id,omitempty"`
+	Progress string `json:"progress,omitempty"`
+}
+
+var sentinelRunProgressMap sync.Map
+
+func setSentinelRunProgress(runID, stage string) {
+	if runID == "" {
+		return
+	}
+	if stage == "" {
+		sentinelRunProgressMap.Delete(runID)
+		return
+	}
+	sentinelRunProgressMap.Store(runID, stage)
+}
+
+func getSentinelRunProgress(runID string) string {
+	if runID == "" {
+		return ""
+	}
+	if v, ok := sentinelRunProgressMap.Load(runID); ok {
+		if s, ok := v.(string); ok {
+			return s
+		}
+	}
+	return ""
 }
 
 func sentinelJSONData(value interface{}) json.RawMessage {
@@ -573,7 +600,14 @@ func CompileSentinelCaseContext(ctx context.Context, schema, caseID string, hist
 	if budget == nil {
 		budget = NewSentinelToolBudget()
 	}
-	prefetched := make([]SentinelEvidence, 0)
+	type preparedPrefetch struct {
+		toolName     string
+		originalArgs json.RawMessage
+		call         SentinelToolCall
+		result       interface{}
+		err          error
+	}
+	prepared := make([]preparedPrefetch, 0, len(toolPlan))
 	for _, toolName := range toolPlan {
 		descriptor, ok := sentinelToolRegistry.Descriptor(toolName)
 		if !ok || descriptor.SideEffectClass != SentinelToolSideEffectNone {
@@ -606,21 +640,39 @@ func CompileSentinelCaseContext(ctx context.Context, schema, caseID string, hist
 			}
 		}
 		call := SentinelToolCall{Name: toolName, Arguments: SentinelToolArgumentsWithSite(originalArgs, schema, item.SiteID)}
-		result, err := executeSentinelToolContext(ctx, call)
-		if err != nil {
-			compiled.Warnings = append(compiled.Warnings, toolName+": "+err.Error())
+		prepared = append(prepared, preparedPrefetch{
+			toolName:     toolName,
+			originalArgs: originalArgs,
+			call:         call,
+		})
+	}
+
+	var wg sync.WaitGroup
+	for i := range prepared {
+		wg.Add(1)
+		go func(idx int) {
+			defer wg.Done()
+			prepared[idx].result, prepared[idx].err = executeSentinelToolContext(ctx, prepared[idx].call)
+		}(i)
+	}
+	wg.Wait()
+
+	prefetched := make([]SentinelEvidence, 0, len(prepared))
+	for _, p := range prepared {
+		if p.err != nil {
+			compiled.Warnings = append(compiled.Warnings, p.toolName+": "+p.err.Error())
 			continue
 		}
-		encoded := encodeSentinelToolResult(result)
-		evidence := SentinelEvidence{Tool: toolName, Args: originalArgs, Result: json.RawMessage(encoded)}
+		encoded := encodeSentinelToolResult(p.result)
+		evidence := SentinelEvidence{Tool: p.toolName, Args: p.originalArgs, Result: json.RawMessage(encoded)}
 		prefetched = append(prefetched, evidence)
 		if item.SiteID != "" {
-			encoded = sentinelRoamingEvidence(toolName, encoded)
+			encoded = sentinelRoamingEvidence(p.toolName, encoded)
 		}
 		compiled.Items = append(compiled.Items, SentinelContextItem{
 			Kind:       "live_observation",
-			TrustClass: sentinelEvidenceTrustClass(toolName),
-			Source:     "tool:" + toolName,
+			TrustClass: sentinelEvidenceTrustClass(p.toolName),
+			Source:     "tool:" + p.toolName,
 			ObservedAt: time.Now().UTC().Format(time.RFC3339Nano),
 			Data:       json.RawMessage(encoded),
 		})
@@ -802,7 +854,11 @@ func executeSentinelCaseRun(ctx context.Context, schema, runID string) (Sentinel
 		return SentinelInvestigationResult{}, nil, caseID, err
 	}
 	history = trimCurrentSentinelQuery(history, query)
-	result, investigationErr := runSentinelInvestigationForCase(ctx, schema, caseID, history, query, siteID)
+	setSentinelRunProgress(runID, "Compilando contexto...")
+	defer setSentinelRunProgress(runID, "")
+	result, investigationErr := runSentinelInvestigationForCaseWithProgress(ctx, schema, caseID, history, query, siteID, func(stage string) {
+		setSentinelRunProgress(runID, stage)
+	})
 	refs, err := PersistSentinelCaseEvidence(schema, caseID, runID, "operator_chat", result.Evidence)
 	runEvidence := sentinelJSONData(map[string]interface{}{
 		"case_id": caseID, "evidence_refs": refs, "evidence": result.Evidence,

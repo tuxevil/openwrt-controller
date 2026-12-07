@@ -88,6 +88,7 @@ const stopReasons = {
 const query = ref('');
 const turns = ref([]);
 const running = ref(false);
+const runProgress = ref('');
 const error = ref('');
 const lifetime = new AbortController();
 const requestOptions = { signal: lifetime.signal };
@@ -207,6 +208,7 @@ async function ask() {
       });
       if (lifetime.signal.aborted) return;
       const { data: run } = await api.client.get(`/sentinel/runs/${queued.id}`, requestOptions);
+      if (run.progress) runProgress.value = run.progress;
       if (run.status === 'COMPLETED') {
         turns.value.unshift({ ...run, query: question });
         return;
@@ -222,6 +224,7 @@ async function ask() {
     if (!lifetime.signal.aborted) error.value = 'No se pudo completar la consulta a Sentinel.';
   } finally {
     running.value = false;
+    runProgress.value = '';
   }
 }
 </script>

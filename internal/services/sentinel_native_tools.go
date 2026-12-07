@@ -18,6 +18,8 @@ import (
 // native_tools mode for recording approval-gated configuration drafts. It is
 // intentionally NOT registered in SentinelToolRegistry and never exposed via MCP.
 const sentinelProposeConfigChangeTool = "propose_config_change"
+const sentinelProposeOperationalActionTool = "propose_operational_action"
+const sentinelSaveOperatorNoteTool = "save_operator_note"
 
 type aiChatMessage struct {
 	Role             string       `json:"role"`
@@ -62,9 +64,6 @@ func newSentinelNativeConversation(class SentinelReasoningClass, prompt, langDir
 			return nil
 		}
 		sysPrompt := sentinelNativeSystemPrompt(allowProposal)
-		if strings.TrimSpace(langDirective) != "" {
-			sysPrompt += "\n" + strings.TrimSpace(langDirective)
-		}
 		return &sentinelNativeConversation{
 			route:         route,
 			tools:         sentinelNativeCatalogForNames(routedTools, allowProposal),
@@ -238,8 +237,140 @@ func sentinelNativeCatalogForNames(allowed []string, includeProposal bool) []map
 	}
 	if includeProposal {
 		tools = append(tools, sentinelProposeConfigChangeSpec())
+		tools = append(tools, sentinelProposeOperationalActionSpec())
+		tools = append(tools, sentinelSaveOperatorNoteSpec())
 	}
 	return tools
+}
+
+func sentinelProposeOperationalActionSpec() map[string]any {
+	return map[string]any{
+		"type": "function",
+		"function": map[string]any{
+			"name":        sentinelProposeOperationalActionTool,
+			"description": "Record an approval-gated R2 operational maintenance action (kick_wifi_client, restart_service, or vault_backup) for a managed OpenWrt device. Never executes automatically; requires human approval.",
+			"parameters": map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"required":             []string{"action", "device_id", "summary"},
+				"properties": map[string]any{
+					"action":    map[string]any{"type": "string", "description": "One of: kick_wifi_client, restart_service, vault_backup", "maxLength": 32},
+					"device_id": map[string]any{"type": "string", "description": "Managed controller device_id", "maxLength": 128},
+					"summary":   map[string]any{"type": "string", "description": "Concise explanation of why this action is needed", "maxLength": 500},
+					"mac":       map[string]any{"type": "string", "description": "Client MAC address (required for kick_wifi_client)", "maxLength": 32},
+					"service":   map[string]any{"type": "string", "description": "Allowlisted service (dnsmasq, usteer, sqm, tailscale) for restart_service", "maxLength": 32},
+				},
+			},
+		},
+	}
+}
+
+func handleSentinelOperationalActionToolCall(schema string, compiled SentinelCompiledContext, rawArgs json.RawMessage) (*SentinelProposalDraft, string, bool) {
+	var req struct {
+		Action   string `json:"action"`
+		DeviceID string `json:"device_id"`
+		Summary  string `json:"summary"`
+		MAC      string `json:"mac"`
+		Service  string `json:"service"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(rawArgs))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		resp, _ := json.Marshal(map[string]any{"status": "invalid_arguments", "error": err.Error(), "executed": false})
+		return nil, string(resp), false
+	}
+	if !sentinelIdentifierPattern.MatchString(req.DeviceID) {
+		resp, _ := json.Marshal(map[string]any{"status": "blocked", "blocked_reason": "invalid device_id", "executed": false})
+		return nil, string(resp), false
+	}
+	switch req.Action {
+	case "kick_wifi_client":
+		if !sentinelQueryMACPattern.MatchString(strings.TrimSpace(req.MAC)) {
+			resp, _ := json.Marshal(map[string]any{"status": "invalid_arguments", "error": "valid client mac is required for kick_wifi_client", "executed": false})
+			return nil, string(resp), false
+		}
+	case "restart_service":
+		switch strings.TrimSpace(req.Service) {
+		case "dnsmasq", "usteer", "sqm", "tailscale":
+		default:
+			resp, _ := json.Marshal(map[string]any{"status": "blocked", "blocked_reason": "service must be one of: dnsmasq, usteer, sqm, tailscale", "executed": false})
+			return nil, string(resp), false
+		}
+	case "vault_backup":
+	default:
+		resp, _ := json.Marshal(map[string]any{"status": "blocked", "blocked_reason": "unsupported operational action", "executed": false})
+		return nil, string(resp), false
+	}
+
+	draft := SentinelProposalDraft{
+		Summary:  strings.TrimSpace(redactSentinelSecrets(req.Summary)),
+		DeviceID: req.DeviceID,
+		Config:   "system",
+		Commands: []UciCommand{{Action: "set", Config: "system", Section: "@system[0]", Option: "notes", Value: "op:" + req.Action}},
+	}
+	if err := sentinelCaseAllowsProposal(schema, compiled, &draft); err != nil {
+		draft.BlockedReason = err.Error()
+		resp, _ := json.Marshal(map[string]any{"status": "blocked", "blocked_reason": draft.BlockedReason, "executed": false})
+		return &draft, string(resp), false
+	}
+	resp, _ := json.Marshal(map[string]any{
+		"status":    "draft_recorded_pending_approval",
+		"action":    req.Action,
+		"device_id": req.DeviceID,
+		"executed":  false,
+	})
+	return &draft, string(resp), true
+}
+
+func sentinelSaveOperatorNoteSpec() map[string]any {
+	return map[string]any{
+		"type": "function",
+		"function": map[string]any{
+			"name":        sentinelSaveOperatorNoteTool,
+			"description": "Save a persistent operator note for the current site or managed device (e.g. documented expected state or known false-positive context). Secrets are automatically redacted.",
+			"parameters": map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"required":             []string{"title", "content"},
+				"properties": map[string]any{
+					"title":     map[string]any{"type": "string", "description": "Short note title", "maxLength": 180},
+					"content":   map[string]any{"type": "string", "description": "Note body", "maxLength": 4000},
+					"device_id": map[string]any{"type": "string", "description": "Optional managed device_id", "maxLength": 128},
+				},
+			},
+		},
+	}
+}
+
+func handleSentinelSaveNoteToolCall(schema string, compiled SentinelCompiledContext, rawArgs json.RawMessage) (string, bool) {
+	var req struct {
+		Title    string `json:"title"`
+		Content  string `json:"content"`
+		DeviceID string `json:"device_id"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(rawArgs))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		resp, _ := json.Marshal(map[string]any{"ok": false, "error": err.Error()})
+		return string(resp), false
+	}
+	title := strings.TrimSpace(redactSentinelSecrets(req.Title))
+	content := strings.TrimSpace(redactSentinelSecrets(req.Content))
+	if title == "" || content == "" {
+		resp, _ := json.Marshal(map[string]any{"ok": false, "error": "title and content are required"})
+		return string(resp), false
+	}
+	deviceID := strings.TrimSpace(req.DeviceID)
+	if compiled.DeviceID != "" {
+		deviceID = compiled.DeviceID
+	}
+	note, err := CreateSentinelNote(schema, compiled.SiteID, deviceID, title, content, "sentinel")
+	if err != nil {
+		resp, _ := json.Marshal(map[string]any{"ok": false, "error": err.Error()})
+		return string(resp), false
+	}
+	resp, _ := json.Marshal(map[string]any{"ok": true, "note_id": note.ID, "title": note.Title})
+	return string(resp), true
 }
 
 var (

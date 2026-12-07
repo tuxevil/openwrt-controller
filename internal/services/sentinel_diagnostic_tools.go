@@ -1066,7 +1066,7 @@ func sentinelGetWANHealthTool(ctx context.Context, invocation sentinelToolInvoca
 	}
 
 	// Never transmit WireGuard private_key ($2 on NF==5) or preshared_key ($3 on NF>=9).
-	const wanLiveCmd = `wg show all dump 2>/dev/null | awk -F'\t' 'NF==5{print "WG_IFACE\t"$1"\t"$4"\t"$5} NF>=9{print "WG_PEER\t"$1"\t"substr($2,1,12)"\t"$4"\t"$5"\t"$6"\t"$7"\t"$8"\t"$9}'; echo '---MWAN3---'; mwan3 status 2>/dev/null | head -n 45; echo '---STARLINK_DISH---'; ping -c 2 -W 1 192.168.100.1 2>/dev/null || true; echo '---WAN_POP---'; ping -c 2 -W 1 1.1.1.1 2>/dev/null || true`
+	const wanLiveCmd = `wg show all dump 2>/dev/null | awk -F'\t' 'NF==5{print "WG_IFACE\t"$1"\t"$4"\t"$5} NF>=9{print "WG_PEER\t"$1"\t"substr($2,1,12)"\t"$4"\t"$5"\t"$6"\t"$7"\t"$8"\t"$9}'; echo '---MWAN3---'; mwan3 status 2>/dev/null | head -n 45; echo '---SQM_CAKE---'; tc -s qdisc show 2>/dev/null | grep -E 'qdisc (cake|fq_codel)|Sent |dropped' | head -n 12; echo '---STARLINK_DISH---'; ping -c 2 -W 1 192.168.100.1 2>/dev/null || true; echo '---WAN_POP---'; ping -c 2 -W 1 1.1.1.1 2>/dev/null || true`
 
 	starlinkLive := queryStarlinkHealthLive(ctx, siteID)
 	starlinkAvailable, _ := starlinkLive["available"].(bool)
@@ -1088,12 +1088,25 @@ func sentinelGetWANHealthTool(ctx context.Context, invocation sentinelToolInvoca
 			"wan":         dev.State["wan"],
 			"starlink":    dev.State["starlink"],
 			"wireguard":   dev.State["wireguard"],
+			"tailscale":   dev.State["tailscale"],
 			"system":      dev.State["system"],
 		}
 		if out, sshErr := orchestrator.ExecuteCommandWithOutput(invocation.Schema, dev.ID, wanLiveCmd); sshErr == nil {
+			sqmPart := ""
+			if idx := strings.Index(out, "---SQM_CAKE---"); idx >= 0 {
+				tail := out[idx+len("---SQM_CAKE---"):]
+				if endIdx := strings.Index(tail, "---STARLINK_DISH---"); endIdx >= 0 {
+					sqmPart = strings.TrimSpace(tail[:endIdx])
+				} else {
+					sqmPart = strings.TrimSpace(tail)
+				}
+			}
 			wgLive, mwanLive, slProbe := parseWANLiveStatus(out, time.Now(), lookup)
 			gw["wireguard_live"] = wgLive
 			gw["mwan3_live"] = mwanLive
+			if sqmPart != "" {
+				gw["sqm_cake_live"] = sqmPart
+			}
 			if !starlinkAvailable {
 				if ok, _ := slProbe["available"].(bool); ok {
 					starlinkLive = slProbe
@@ -1845,4 +1858,277 @@ func stringField(m map[string]interface{}, key string) string {
 
 func mathRound2(v float64) float64 {
 	return float64(int(v*100+0.5)) / 100
+}
+
+// ── 13. query_telemetry_history ──────────────────────────────────────────────
+
+func parseSentinelTelemetryRange(raw string) (string, string, error) {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case "", "1h":
+		return "1h", "5m", nil
+	case "6h":
+		return "6h", "15m", nil
+	case "24h":
+		return "24h", "30m", nil
+	case "7d":
+		return "7d", "2h", nil
+	default:
+		return "", "", fmt.Errorf("range must be one of: 1h, 6h, 24h, 7d")
+	}
+}
+
+func buildSentinelTelemetryFluxQuery(bucket, measurement, timeRange, window, siteID string, deviceIDs []string) (string, error) {
+	switch measurement {
+	case "", "device_metrics":
+		if len(deviceIDs) == 0 {
+			return "", fmt.Errorf("no devices found for site")
+		}
+		filters := make([]string, 0, len(deviceIDs))
+		for _, id := range deviceIDs {
+			if !sentinelIdentifierPattern.MatchString(id) {
+				continue
+			}
+			filters = append(filters, fmt.Sprintf(`r["device_id"] == "%s"`, id))
+		}
+		if len(filters) == 0 {
+			return "", fmt.Errorf("no valid device_ids")
+		}
+		return fmt.Sprintf(`from(bucket: "%s")
+		|> range(start: -%s)
+		|> filter(fn: (r) => r["_measurement"] == "device_metrics")
+		|> filter(fn: (r) => %s)
+		|> filter(fn: (r) => r["_field"] == "cpu_load" or r["_field"] == "ram_free" or r["_field"] == "rx_mbps" or r["_field"] == "tx_mbps" or r["_field"] == "signal_dbm")
+		|> aggregateWindow(every: %s, fn: mean, createEmpty: false)
+		|> sort(columns: ["_time"])`, bucket, timeRange, strings.Join(filters, " or "), window), nil
+	case "starlink_health":
+		if !sentinelSiteIDRegex.MatchString(siteID) {
+			return "", fmt.Errorf("invalid site_id")
+		}
+		return fmt.Sprintf(`from(bucket: "%s")
+		|> range(start: -%s)
+		|> filter(fn: (r) => r["_measurement"] == "starlink_health")
+		|> filter(fn: (r) => r["site_id"] == "%s")
+		|> filter(fn: (r) => r["_field"] == "dish_rtt_ms" or r["_field"] == "pop_rtt_ms" or r["_field"] == "packet_loss")
+		|> aggregateWindow(every: %s, fn: mean, createEmpty: false)
+		|> sort(columns: ["_time"])`, bucket, timeRange, siteID, window), nil
+	default:
+		return "", fmt.Errorf("measurement must be device_metrics or starlink_health")
+	}
+}
+
+func sentinelQueryTelemetryHistoryTool(ctx context.Context, invocation sentinelToolInvocation) (interface{}, error) {
+	if database.InfluxClient == nil {
+		return map[string]interface{}{"available": false, "reason": "InfluxDB client not initialized"}, nil
+	}
+	siteID, _ := invocation.Args["site_id"].(string)
+	deviceRef, _ := invocation.Args["device_id"].(string)
+	measurement, _ := invocation.Args["measurement"].(string)
+	if strings.TrimSpace(measurement) == "" {
+		measurement = "device_metrics"
+	}
+	timeRange, window, err := parseSentinelTelemetryRange(stringField(invocation.Args, "range"))
+	if err != nil {
+		return nil, err
+	}
+
+	var deviceIDs []string
+	if strings.TrimSpace(deviceRef) != "" {
+		dev, err := resolveSentinelManagedDevice(ctx, invocation.Schema, siteID, deviceRef)
+		if err != nil {
+			return nil, err
+		}
+		deviceIDs = []string{dev.ID}
+	} else if measurement == "device_metrics" {
+		devices, _, err := loadSentinelSiteDevices(ctx, invocation.Schema, siteID)
+		if err != nil {
+			return nil, err
+		}
+		for _, dev := range devices {
+			deviceIDs = append(deviceIDs, dev.ID)
+		}
+	}
+
+	query, err := buildSentinelTelemetryFluxQuery(database.GetInfluxBucket(), measurement, timeRange, window, siteID, deviceIDs)
+	if err != nil {
+		return nil, err
+	}
+
+	qctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	result, err := database.InfluxClient.QueryAPI(database.GetInfluxOrg()).Query(qctx, query)
+	if err != nil {
+		return map[string]interface{}{"available": false, "error": err.Error()}, nil
+	}
+	defer result.Close()
+
+	type fieldStats struct {
+		Min    float64       `json:"min"`
+		Max    float64       `json:"max"`
+		Avg    float64       `json:"avg"`
+		Latest float64       `json:"latest"`
+		Count  int           `json:"count"`
+		sum    float64
+		Points []SeriesPoint `json:"points,omitempty"`
+	}
+	statsByKey := map[string]*fieldStats{}
+	for result.Next() {
+		rec := result.Record()
+		val, ok := rec.Value().(float64)
+		if !ok {
+			continue
+		}
+		field := rec.Field()
+		if devTag, ok := rec.ValueByKey("device_id").(string); ok && devTag != "" {
+			field = devTag + ":" + field
+		}
+		st, exists := statsByKey[field]
+		if !exists {
+			st = &fieldStats{Min: val, Max: val}
+			statsByKey[field] = st
+		}
+		if val < st.Min {
+			st.Min = val
+		}
+		if val > st.Max {
+			st.Max = val
+		}
+		st.sum += val
+		st.Count++
+		st.Latest = mathRound2(val)
+		if len(st.Points) < 24 {
+			st.Points = append(st.Points, SeriesPoint{Time: rec.Time().UTC().Format(time.RFC3339), Value: mathRound2(val)})
+		}
+	}
+	for _, st := range statsByKey {
+		if st.Count > 0 {
+			st.Avg = mathRound2(st.sum / float64(st.Count))
+			st.Min = mathRound2(st.Min)
+			st.Max = mathRound2(st.Max)
+		}
+	}
+	return map[string]interface{}{
+		"available":   true,
+		"site_id":     siteID,
+		"measurement": measurement,
+		"range":       timeRange,
+		"window":      window,
+		"series":      statsByKey,
+	}, nil
+}
+
+// ── 14. get_device_drift ─────────────────────────────────────────────────────
+
+func sentinelGetDeviceDriftTool(ctx context.Context, invocation sentinelToolInvocation) (interface{}, error) {
+	siteID, _ := invocation.Args["site_id"].(string)
+	deviceRef, _ := invocation.Args["device_id"].(string)
+	devices, lookup, err := loadSentinelSiteDevices(ctx, invocation.Schema, siteID)
+	if err != nil {
+		return nil, err
+	}
+	if len(devices) == 0 {
+		return nil, fmt.Errorf("no devices found for site")
+	}
+
+	var target sentinelSiteDeviceRow
+	if strings.TrimSpace(deviceRef) != "" {
+		target, err = resolveSentinelManagedDevice(ctx, invocation.Schema, siteID, deviceRef)
+		if err != nil {
+			return nil, err
+		}
+	} else {
+		target = devices[0]
+		for _, dev := range devices {
+			if strings.EqualFold(dev.DeviceRole, "Gateway") {
+				target = dev
+				break
+			}
+		}
+	}
+	devName := database.DeviceDisplayName(target.ID, &target.Name, target.State, lookup)
+
+	// Check desired vs observed generation from DB
+	var desiredGen, observedGen, successfulGen int64
+	var rolloutStatus string
+	// #nosec G201 -- invocation.Schema is validated by SafeSchemaIdent.
+	_ = database.DB.QueryRowContext(ctx, fmt.Sprintf(`SELECT desired_generation, observed_generation, last_successful_generation, COALESCE(last_rollout_status, '')
+		FROM %s.devices WHERE id = $1`, invocation.Schema), target.ID).
+		Scan(&desiredGen, &observedGen, &successfulGen, &rolloutStatus)
+
+	driftStatus := "SYNCED"
+	if desiredGen > observedGen {
+		driftStatus = "GENERATION_DRIFT"
+	} else if desiredGen == 0 {
+		driftStatus = "NO_DESIRED_VERSION"
+	}
+
+	// Read live sanitized UCI summary for key namespaces
+	const driftCmd = `for ns in system dhcp firewall sqm; do echo "===NS:$ns==="; uci show "$ns" 2>/dev/null | grep -vE '\.(key|password|secret|private_key|auth_secret|wg_privkey)=' | head -n 40; done`
+	uciOut, sshErr := orchestrator.ExecuteCommandWithOutput(invocation.Schema, target.ID, driftCmd)
+	res := map[string]interface{}{
+		"device_id":                  target.ID,
+		"device_name":                devName,
+		"role":                       target.DeviceRole,
+		"drift_status":               driftStatus,
+		"desired_generation":         desiredGen,
+		"observed_generation":        observedGen,
+		"last_successful_generation": successfulGen,
+		"last_rollout_status":        rolloutStatus,
+	}
+	if sshErr != nil {
+		res["uci_error"] = sshErr.Error()
+	} else {
+		res["live_uci_sample"] = redactSentinelSecrets(uciOut)
+	}
+	return res, nil
+}
+
+// ── 15. get_wifi_survey_summary ──────────────────────────────────────────────
+
+func sentinelGetWiFiSurveySummaryTool(ctx context.Context, invocation sentinelToolInvocation) (interface{}, error) {
+	siteID, _ := invocation.Args["site_id"].(string)
+	limit := invocation.Limit
+	if limit <= 0 || limit > 20 {
+		limit = 5
+	}
+	// #nosec G201 -- invocation.Schema is validated by SafeSchemaIdent in Execute.
+	query := fmt.Sprintf(`SELECT s.id::text, s.name, s.status, COALESCE(s.created_at, CURRENT_TIMESTAMP),
+		COUNT(p.id) AS point_count,
+		COALESCE(ROUND(AVG(p.signal_dbm)::numeric, 1), 0) AS avg_signal_dbm,
+		COUNT(p.id) FILTER (WHERE p.signal_dbm < -75) AS weak_points
+		FROM %s.wifi_surveys s
+		LEFT JOIN %s.wifi_survey_points p ON p.survey_id = s.id
+		WHERE s.site_id = $1
+		GROUP BY s.id, s.name, s.status, s.created_at
+		ORDER BY s.created_at DESC
+		LIMIT $2`, invocation.Schema, invocation.Schema)
+	rows, err := database.DB.QueryContext(ctx, query, siteID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+
+	surveys := []map[string]interface{}{}
+	for rows.Next() {
+		var id, name, status string
+		var createdAt time.Time
+		var pointCount, weakPoints int
+		var avgSignal float64
+		if err := rows.Scan(&id, &name, &status, &createdAt, &pointCount, &avgSignal, &weakPoints); err != nil {
+			continue
+		}
+		surveys = append(surveys, map[string]interface{}{
+			"id":             id,
+			"name":           name,
+			"status":         status,
+			"created_at":     createdAt.UTC().Format(time.RFC3339),
+			"point_count":    pointCount,
+			"avg_signal_dbm": avgSignal,
+			"weak_points":    weakPoints,
+		})
+	}
+	return map[string]interface{}{
+		"site_id": siteID,
+		"count":   len(surveys),
+		"surveys": surveys,
+	}, rows.Err()
 }

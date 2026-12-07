@@ -325,6 +325,35 @@ Interface phy2-ap0`
 	}
 }
 
+func TestSentinelTelemetryHistoryRangeAndFluxBuilder(t *testing.T) {
+	for _, tc := range []struct {
+		in     string
+		want   string
+		window string
+		ok     bool
+	}{
+		{"", "1h", "5m", true},
+		{"6h", "6h", "15m", true},
+		{"24h", "24h", "30m", true},
+		{"7d", "7d", "2h", true},
+		{"30d", "", "", false},
+	} {
+		got, win, err := parseSentinelTelemetryRange(tc.in)
+		if (err == nil) != tc.ok || got != tc.want || win != tc.window {
+			t.Fatalf("parseSentinelTelemetryRange(%q) = (%q,%q,%v), want (%q,%q,ok=%t)", tc.in, got, win, err, tc.want, tc.window, tc.ok)
+		}
+	}
+
+	q, err := buildSentinelTelemetryFluxQuery("telemetry", "device_metrics", "24h", "30m", "site-1", []string{"e8:9f:80:14:69:c5"})
+	if err != nil || !strings.Contains(q, `r["device_id"] == "e8:9f:80:14:69:c5"`) || !strings.Contains(q, `range(start: -24h)`) {
+		t.Fatalf("unexpected device_metrics flux query: %q, err=%v", q, err)
+	}
+	sq, err := buildSentinelTelemetryFluxQuery("telemetry", "starlink_health", "6h", "15m", "site-1", nil)
+	if err != nil || !strings.Contains(sq, `r["_measurement"] == "starlink_health"`) || !strings.Contains(sq, `r["site_id"] == "site-1"`) {
+		t.Fatalf("unexpected starlink_health flux query: %q, err=%v", sq, err)
+	}
+}
+
 func TestSentinelLooksLikeRefusal(t *testing.T) {
 	if sentinelLooksLikeRefusal("Se ha ejecutado una prueba iperf3 contra wndr3800: 65 Mbps.") {
 		t.Fatal("fabricated probe answer must not look like a refusal")

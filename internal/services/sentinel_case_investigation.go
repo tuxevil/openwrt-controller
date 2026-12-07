@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"openwrt-controller/internal/database"
@@ -207,6 +208,10 @@ func sentinelShouldNudgeForProposal(query string, allowProposal, hasProposal, al
 }
 
 func runSentinelInvestigationForCase(parent context.Context, schema, caseID string, history []SentinelStoredMessage, query, siteID string) (result SentinelInvestigationResult, runErr error) {
+	return runSentinelInvestigationForCaseWithProgress(parent, schema, caseID, history, query, siteID, nil)
+}
+
+func runSentinelInvestigationForCaseWithProgress(parent context.Context, schema, caseID string, history []SentinelStoredMessage, query, siteID string, onProgress func(string)) (result SentinelInvestigationResult, runErr error) {
 	started := time.Now()
 	defer func() {
 		switch {
@@ -278,6 +283,9 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 			result.Answer = "Investigation timed out before Sentinel could complete its evidence review."
 			return result, err
 		}
+		if onProgress != nil {
+			onProgress(fmt.Sprintf("Analizando (ronda %d)...", round+1))
+		}
 		var envelope sentinelAssistantTurn
 		var model string
 		var tokens int
@@ -340,14 +348,23 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 			}
 			return result, nil
 		}
-		for index, call := range envelope.ToolCalls {
-			reportFailure := func(status string, err error) {
-				if native != nil {
-					native.addResult(index, call.Name, status, false)
-					return
-				}
-				prompt.WriteString(fmt.Sprintf("\nTOOL %s %s: %s", call.Name, status, err))
+		type pendingToolExec struct {
+			index        int
+			call         SentinelToolCall
+			originalArgs json.RawMessage
+			callKey      string
+			result       interface{}
+			err          error
+		}
+		batch := make([]pendingToolExec, 0, len(envelope.ToolCalls))
+		reportFailure := func(index int, toolName, status string, err error) {
+			if native != nil {
+				native.addResult(index, toolName, status, false)
+				return
 			}
+			prompt.WriteString(fmt.Sprintf("\nTOOL %s %s: %s", toolName, status, err))
+		}
+		for index, call := range envelope.ToolCalls {
 			if modelToolCalls >= modelToolLimit {
 				prompt.WriteString("\nTOOL LIMIT: stop requesting tools and summarize the available evidence.")
 				break
@@ -356,7 +373,7 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 			result.ToolCalls++
 			if call.Name == sentinelProposeConfigChangeTool {
 				if native == nil || !native.allowProposal {
-					reportFailure("REJECTED", fmt.Errorf("proposal tool is not enabled for this investigation"))
+					reportFailure(index, call.Name, "REJECTED", fmt.Errorf("proposal tool is not enabled for this investigation"))
 					continue
 				}
 				draft, resp, ok := handleSentinelProposalToolCall(schema, compiled, call.Arguments)
@@ -366,36 +383,75 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 				native.addResult(index, call.Name, resp, ok)
 				continue
 			}
+			if call.Name == sentinelProposeOperationalActionTool {
+				if native == nil || !native.allowProposal {
+					reportFailure(index, call.Name, "REJECTED", fmt.Errorf("operational action proposal tool is not enabled for this investigation"))
+					continue
+				}
+				draft, resp, ok := handleSentinelOperationalActionToolCall(schema, compiled, call.Arguments)
+				if draft != nil {
+					result.Proposal = draft
+				}
+				native.addResult(index, call.Name, resp, ok)
+				continue
+			}
+			if call.Name == sentinelSaveOperatorNoteTool {
+				resp, ok := handleSentinelSaveNoteToolCall(schema, compiled, call.Arguments)
+				native.addResult(index, call.Name, resp, ok)
+				continue
+			}
 			if err := validateSentinelToolCall(call); err != nil {
-				reportFailure("REJECTED", err)
+				reportFailure(index, call.Name, "REJECTED", err)
 				continue
 			}
 			originalArguments := append(json.RawMessage(nil), call.Arguments...)
 			call.Arguments = sentinelToolArgumentsForCaseCall(call, schema, compiled)
 			callKey := call.Name + "\x00" + string(call.Arguments)
 			if observedCalls[callKey] {
-				reportFailure("ALREADY_OBSERVED", fmt.Errorf("use the evidence already returned for this tool and scope"))
+				reportFailure(index, call.Name, "ALREADY_OBSERVED", fmt.Errorf("use the evidence already returned for this tool and scope"))
 				continue
 			}
 			if err := toolBudget.Reserve(call.Name); err != nil {
-				reportFailure("REJECTED", err)
-				continue
-			}
-			toolResult, err := executeSentinelToolContext(ctx, call)
-			if err != nil {
-				reportFailure("ERROR", err)
+				reportFailure(index, call.Name, "REJECTED", err)
 				continue
 			}
 			observedCalls[callKey] = true
-			encodedText := encodeSentinelToolResult(toolResult)
-			result.Evidence = append(result.Evidence, SentinelEvidence{Tool: call.Name, Args: originalArguments, Result: json.RawMessage(encodedText)})
+			batch = append(batch, pendingToolExec{
+				index:        index,
+				call:         call,
+				originalArgs: originalArguments,
+				callKey:      callKey,
+			})
+		}
+
+		if onProgress != nil && len(batch) > 0 {
+			onProgress(fmt.Sprintf("Ejecutando %d herramienta(s)...", len(batch)))
+		}
+		var wg sync.WaitGroup
+		for i := range batch {
+			wg.Add(1)
+			go func(idx int) {
+				defer wg.Done()
+				batch[idx].result, batch[idx].err = executeSentinelToolContext(ctx, batch[idx].call)
+			}(i)
+		}
+		wg.Wait()
+
+		for _, item := range batch {
+			if item.err != nil {
+				delete(observedCalls, item.callKey)
+				reportFailure(item.index, item.call.Name, "ERROR", item.err)
+				continue
+			}
+			encodedText := encodeSentinelToolResult(item.result)
+			result.Evidence = append(result.Evidence, SentinelEvidence{Tool: item.call.Name, Args: item.originalArgs, Result: json.RawMessage(encodedText)})
 			if compiled.SiteID != "" {
-				encodedText = sentinelRoamingEvidence(call.Name, encodedText)
+				encodedText = sentinelRoamingEvidence(item.call.Name, encodedText)
 			}
 			if native != nil {
-				native.addResult(index, call.Name, encodedText, true)
+				native.addResult(item.index, item.call.Name, encodedText, true)
 			} else {
-				appendSentinelCaseEvidencePrompt(&prompt, call.Name, encodedText)
+				appendSentinelCaseEvidencePrompt(&prompt, item.call.Name, encodedText)
 			}
 		}
 	}
