@@ -245,7 +245,24 @@ func sentinelNativeCatalogForNames(allowed []string, includeProposal bool) []map
 var (
 	errSentinelTextualNativeCall = errors.New("native model returned textual tool calls")
 	errSentinelEmptyFinal        = errors.New("native model returned empty final answer")
+	errSentinelBudgetExceeded    = errors.New("native turn exceeds remaining tool budget")
 )
+
+func sentinelContainsTextualToolCall(trimmed string) bool {
+	lower := strings.ToLower(trimmed)
+	for _, marker := range []string{
+		`"tool_calls"`,
+		"<tool_call",
+		"</tool_call>",
+		"<function=",
+		"[tool_calls]",
+	} {
+		if strings.Contains(lower, marker) {
+			return true
+		}
+	}
+	return false
+}
 
 func (c *sentinelNativeConversation) next(ctx context.Context, remaining int) (sentinelAssistantTurn, string, int, error) {
 	catalog := c.tools
@@ -276,17 +293,28 @@ func (c *sentinelNativeConversation) next(ctx context.Context, remaining int) (s
 		}
 		tokens += reply.Usage.TotalTokens
 		turn, err := c.normalize(reply, remaining)
-		logSentinelNativeTurn(c.route, reply, time.Since(start), len(turn.ToolCalls), err != nil)
-		retryable := errors.Is(err, errSentinelTextualNativeCall) || errors.Is(err, errSentinelEmptyFinal)
+		logSentinelNativeTurn(c.route, reply, time.Since(start), len(turn.ToolCalls), err)
+		retryable := errors.Is(err, errSentinelTextualNativeCall) || errors.Is(err, errSentinelEmptyFinal) || errors.Is(err, errSentinelBudgetExceeded)
 		if !retryable || c.retried || c.requests >= sentinelMaxRounds {
 			return turn, c.route.Model, tokens, err
 		}
 
 		// The rejected response never enters the transcript or reaches the registry.
 		c.retried = true
-		correctionText := "Reformat the previous response. Request evidence through the native functions, or write your final conclusion directly in Markdown without textual tool_calls."
-		if errors.Is(err, errSentinelEmptyFinal) {
+		var correctionText string
+		switch {
+		case errors.Is(err, errSentinelEmptyFinal):
 			correctionText = "Your previous response was empty. Provide a concise final answer in Markdown based on the available evidence, or call a native tool if evidence is missing."
+		case errors.Is(err, errSentinelBudgetExceeded):
+			if remaining <= 0 {
+				correctionText = "Tool call budget is exhausted (0 remaining). Write your final conclusion directly in Markdown using the collected evidence."
+			} else {
+				correctionText = fmt.Sprintf("Your previous turn requested too many tool calls (%d remaining in budget). Request at most %d tool call(s), or write your final conclusion directly in Markdown.", remaining, remaining)
+			}
+		case remaining <= 0:
+			correctionText = "Tool call budget reached (0 remaining). Do NOT emit <tool_call>, <function=...>, or textual tool_calls. Write your final conclusion directly in clear Markdown using the evidence already collected."
+		default:
+			correctionText = "Reformat the previous response. Request evidence through the native function-calling API (never XML <tool_call> or textual JSON), or write your final conclusion directly in Markdown."
 		}
 		correction := aiChatMessage{Role: "user", Content: correctionText}
 		payload["messages"] = append(append([]aiChatMessage(nil), c.messages...), correction)
@@ -312,13 +340,13 @@ func (c *sentinelNativeConversation) normalize(reply aiCompletion, remaining int
 			}
 			return turn, nil
 		}
-		if strings.Contains(trimmed, `"tool_calls"`) {
+		if sentinelContainsTextualToolCall(trimmed) {
 			return sentinelAssistantTurn{}, errSentinelTextualNativeCall
 		}
 		return sentinelAssistantTurn{Message: trimmed}, nil
 	}
 	if len(choice.Message.ToolCalls) > remaining {
-		return sentinelAssistantTurn{}, fmt.Errorf("native turn exceeds remaining tool budget")
+		return sentinelAssistantTurn{}, errSentinelBudgetExceeded
 	}
 	turn := sentinelAssistantTurn{}
 	seen := make(map[string]bool)
@@ -352,11 +380,15 @@ func (c *sentinelNativeConversation) addResult(index int, name, data string, suc
 	c.messages = append(c.messages, aiChatMessage{Role: "tool", ToolCallID: call.ID, Content: string(body)})
 }
 
-func logSentinelNativeTurn(route SentinelModelRoute, reply aiCompletion, duration time.Duration, calls int, failed bool) {
+func logSentinelNativeTurn(route SentinelModelRoute, reply aiCompletion, duration time.Duration, calls int, err error) {
 	reasoningChars := 0
 	if len(reply.Choices) > 0 {
 		reasoningChars = len(reply.Choices[0].Message.ReasoningContent)
 	}
+	errReason := ""
+	if err != nil {
+		errReason = err.Error()
+	}
 	slog.Info("Sentinel model turn", "route", route.Class, "model", route.Model, "mode", route.ToolMode,
-		"latency_ms", duration.Milliseconds(), "tokens", reply.Usage.TotalTokens, "input_tokens", reply.Usage.PromptTokens, "output_tokens", reply.Usage.CompletionTokens, "reasoning_chars", reasoningChars, "calls", calls, "protocol_error", failed)
+		"latency_ms", duration.Milliseconds(), "tokens", reply.Usage.TotalTokens, "input_tokens", reply.Usage.PromptTokens, "output_tokens", reply.Usage.CompletionTokens, "reasoning_chars", reasoningChars, "calls", calls, "protocol_error", err != nil, "protocol_error_reason", errReason)
 }

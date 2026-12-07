@@ -220,3 +220,49 @@ func TestSentinelNativeProposalToolDraftValidation(t *testing.T) {
 		}
 	})
 }
+
+func TestSentinelNativeRetriesXMLToolCallLeakAndRecoversWhenBudgetExhausted(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		if requests == 1 {
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"<tool_call>\n<function=search_logs>\n<parameter=device_id>uapmesh</parameter>\n</function>\n</tool_call>"}}],"usage":{"total_tokens":20}}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"stop","message":{"content":"## RCA uapmesh\nEvidencia recopilada sin errores adicionales."}}],"usage":{"total_tokens":30}}`)
+	}))
+	defer server.Close()
+	c := sentinelNativeConversation{
+		route:    SentinelModelRoute{BaseURL: server.URL, Model: "Qwen4-35B-A3B", ToolMode: "native_tools"},
+		messages: []aiChatMessage{{Role: "user", Content: "RCA"}},
+		callIDs:  make(map[string]bool),
+	}
+	turn, _, tokens, err := c.next(t.Context(), 0)
+	if err != nil || requests != 2 || !c.retried || tokens != 50 || !strings.Contains(turn.Message, "RCA uapmesh") {
+		t.Fatalf("expected recovery from XML <tool_call> leak: reqs=%d retried=%t tok=%d turn=%+v err=%v", requests, c.retried, tokens, turn, err)
+	}
+}
+
+func TestSentinelNativeRetriesBudgetExceededBatchOnce(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests++
+		w.Header().Set("Content-Type", "application/json")
+		if requests == 1 {
+			fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"id":"c1","type":"function","function":{"name":"get_device_status","arguments":"{}"}},{"id":"c2","type":"function","function":{"name":"get_incidents","arguments":"{}"}}]}}]}`)
+			return
+		}
+		fmt.Fprint(w, `{"choices":[{"finish_reason":"tool_calls","message":{"content":null,"tool_calls":[{"id":"c3","type":"function","function":{"name":"get_device_status","arguments":"{}"}}]}}]}`)
+	}))
+	defer server.Close()
+	c := sentinelNativeConversation{
+		route:    SentinelModelRoute{BaseURL: server.URL, Model: "Qwen4-35B-A3B", ToolMode: "native_tools"},
+		messages: []aiChatMessage{{Role: "user", Content: "check"}},
+		callIDs:  make(map[string]bool),
+	}
+	turn, _, _, err := c.next(t.Context(), 1)
+	if err != nil || requests != 2 || !c.retried || len(turn.ToolCalls) != 1 || turn.ToolCalls[0].Name != "get_device_status" {
+		t.Fatalf("expected budget-exceeded retry recovery: reqs=%d retried=%t turn=%+v err=%v", requests, c.retried, turn, err)
+	}
+}
