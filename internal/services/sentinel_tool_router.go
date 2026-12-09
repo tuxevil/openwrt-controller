@@ -64,7 +64,7 @@ func selectSentinelNativeTools(query string, item SentinelCase, trustedSkillTool
 	}
 
 	// Core baseline always available for device inventory and active incidents.
-	add("get_device_status", "get_incidents")
+	add("get_device_status", "get_incidents", "recall_similar_cases")
 
 	// Trusted skills bound to this Case get priority before domain defaults.
 	for _, name := range trustedSkillTools {
@@ -76,7 +76,7 @@ func selectSentinelNativeTools(query string, item SentinelCase, trustedSkillTool
 	// 1. Active probes (ping, traceroute, DNS lookup, TCP port, iperf3, OUI).
 	if isSentinelActiveProbeQuery(normalized) {
 		matchedDomain = true
-		add("run_iperf3_test", "ping_host", "dns_lookup", "probe_tcp_port", "traceroute_host", "lookup_mac_vendor")
+		add("run_iperf3_test", "ping_host", "dns_lookup", "probe_tcp_port", "traceroute_host", "lookup_mac_vendor", "summarize_packet_capture")
 	}
 
 	// 2. Client / LAN / DHCP troubleshooting.
@@ -87,7 +87,7 @@ func selectSentinelNativeTools(query string, item SentinelCase, trustedSkillTool
 		"handshake", "eapol", "asociar", "associate",
 	}) {
 		matchedDomain = true
-		add("get_client_diagnostics", "get_site_clients", "search_logs", "lookup_mac_vendor", "get_dhcp_leases")
+		add("get_client_diagnostics", "get_client_timeline", "get_site_clients", "search_logs", "lookup_mac_vendor", "get_dhcp_leases")
 	}
 
 	// 3. Wi-Fi / RF / Roaming.
@@ -107,7 +107,7 @@ func selectSentinelNativeTools(query string, item SentinelCase, trustedSkillTool
 		"corte", "cortes", "caido", "offline", "online", "conectividad", "conexion", "connectivity",
 	}) {
 		matchedDomain = true
-		add("get_wan_health", "query_telemetry_history", "ping_host", "traceroute_host", "dns_lookup")
+		add("get_wan_health", "query_telemetry_history", "summarize_telemetry_anomalies", "ping_host", "traceroute_host", "dns_lookup")
 	}
 
 	// 5. DNS / AdGuardHome.
@@ -158,7 +158,7 @@ func selectSentinelNativeTools(query string, item SentinelCase, trustedSkillTool
 		"nota", "notas", "note", "notes", "cpu_overload", "overload", "historia", "historico", "history", "ayer", "anoche",
 	}) {
 		matchedDomain = true
-		add("get_topology", "get_recent_changes", "get_device_drift", "query_telemetry_history", "get_notes", "search_logs")
+		add("get_topology", "get_topology_path", "get_recent_changes", "get_device_drift", "get_config_backup_diff", "query_telemetry_history", "get_notes", "search_logs")
 	}
 
 	// Balanced fallback when no specialized domain matched.

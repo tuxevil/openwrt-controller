@@ -456,6 +456,92 @@ var sentinelToolRegistry = newSentinelToolRegistry([]sentinelRegisteredTool{
 		),
 		handler: sentinelGetWiFiSurveySummaryTool,
 	},
+	{
+		descriptor: sentinelToolDescriptor(
+			"get_client_timeline", "observability",
+			"Build a recent log timeline for a specific client (MAC, IP, or hostname) from device logs.",
+			SentinelToolScopeSite, SentinelToolCostMedium, 5000, 3,
+			map[string]SentinelToolSchemaProperty{
+				"site_id": sentinelStringProperty("Site identifier", "sentinel_identifier", 128),
+				"client":  sentinelStringProperty("Client MAC, IP, or hostname", "", 128),
+				"limit":   sentinelIntegerProperty("Maximum events (default 100)", 1, 200),
+			},
+			SentinelToolSchema{Type: "object", Description: "Client log timeline events.", AdditionalProperties: true},
+		),
+		handler: sentinelGetClientTimelineTool,
+	},
+	{
+		descriptor: sentinelToolDescriptor(
+			"summarize_telemetry_anomalies", "observability",
+			"Summarize spikes/drops in historical telemetry (CPU, RAM, RX/TX, signal, Starlink RTT/loss).",
+			SentinelToolScopeSite, SentinelToolCostLow, 6000, 3,
+			map[string]SentinelToolSchemaProperty{
+				"site_id":     sentinelStringProperty("Site identifier", "sentinel_identifier", 128),
+				"device_id":   sentinelStringProperty("Optional managed router name, MAC, or IP", "", 128),
+				"measurement": sentinelStringProperty("Metric group: device_metrics (default) or starlink_health", "", 32),
+				"range":       sentinelStringProperty("Time window: 1h (default), 6h, 24h, or 7d", "", 16),
+			},
+			SentinelToolSchema{Type: "object", Description: "Telemetry anomaly summary.", AdditionalProperties: true},
+		),
+		handler: sentinelSummarizeTelemetryAnomaliesTool,
+	},
+	{
+		descriptor: sentinelToolDescriptor(
+			"get_topology_path", "topology",
+			"Show the logical path for a client or node: client uplink, APs/gateway on the site, and live Starlink WAN health.",
+			SentinelToolScopeSite, SentinelToolCostLow, 4000, 3,
+			map[string]SentinelToolSchemaProperty{
+				"site_id": sentinelStringProperty("Site identifier", "sentinel_identifier", 128),
+				"client":  sentinelStringProperty("Optional client MAC, IP, or hostname", "", 128),
+			},
+			SentinelToolSchema{Type: "object", Description: "Topology path hops and gateway WAN health.", AdditionalProperties: true},
+		),
+		handler: sentinelGetTopologyPathTool,
+	},
+	{
+		descriptor: sentinelToolDescriptor(
+			"summarize_packet_capture", "diagnostics",
+			"Run a bounded tcpdump on a managed router and return an aggregated summary (top flows, DNS packets, TCP resets), never raw payloads.",
+			SentinelToolScopeSite, SentinelToolCostHigh, 12000, 1,
+			map[string]SentinelToolSchemaProperty{
+				"site_id":      sentinelStringProperty("Site identifier", "sentinel_identifier", 128),
+				"device_id":    sentinelStringProperty("Managed router name, MAC, or IP", "", 128),
+				"interface":    sentinelStringProperty("Capture interface (default br-lan)", "", 32),
+				"packet_count": sentinelIntegerProperty("Maximum packets (default 200)", 1, 1000),
+			},
+			SentinelToolSchema{Type: "object", Description: "Aggregated packet capture summary.", AdditionalProperties: true},
+		),
+		handler: sentinelSummarizePacketCaptureTool,
+	},
+	{
+		descriptor: sentinelToolDescriptor(
+			"get_config_backup_diff", "change_history",
+			"Compare two sysupgrade backups for a managed device and list changed file paths without exposing file contents.",
+			SentinelToolScopeSite, SentinelToolCostMedium, 8000, 2,
+			map[string]SentinelToolSchemaProperty{
+				"site_id":      sentinelStringProperty("Site identifier", "sentinel_identifier", 128),
+				"device_id":    sentinelStringProperty("Managed router name, MAC, or IP", "", 128),
+				"backup_a_id":  sentinelStringProperty("Optional older backup UUID (default: second latest)", "", 64),
+				"backup_b_id":  sentinelStringProperty("Optional newer backup UUID (default: latest)", "", 64),
+			},
+			SentinelToolSchema{Type: "object", Description: "Backup diff summary with changed paths.", AdditionalProperties: true},
+		),
+		handler: sentinelGetConfigBackupDiffTool,
+	},
+	{
+		descriptor: sentinelToolDescriptor(
+			"recall_similar_cases", "incidents",
+			"Recall recent resolved Sentinel cases on this site matching keywords in title, summary, or fingerprint.",
+			SentinelToolScopeSite, SentinelToolCostLow, 4000, 3,
+			map[string]SentinelToolSchemaProperty{
+				"site_id": sentinelStringProperty("Site identifier", "sentinel_identifier", 128),
+				"query":   sentinelStringProperty("Keywords (e.g. SIGNAL_CRITICAL, CPU_OVERLOAD, roaming)", "", 256),
+				"limit":   sentinelIntegerProperty("Maximum cases (default 5)", 1, 10),
+			},
+			SentinelToolSchema{Type: "object", Description: "Similar resolved cases for episodic recall.", AdditionalProperties: true},
+		),
+		handler: sentinelRecallSimilarCasesTool,
+	},
 })
 
 func sentinelToolDescriptor(name, category, description string, scope SentinelToolScope, cost SentinelToolCostHint, timeoutMillis, maxCalls int, inputProperties map[string]SentinelToolSchemaProperty, output SentinelToolSchema) SentinelToolDescriptor {

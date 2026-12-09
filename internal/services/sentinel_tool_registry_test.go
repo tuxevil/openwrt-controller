@@ -15,6 +15,8 @@ func TestSentinelToolRegistryContainsOnlyPhaseOneReadTools(t *testing.T) {
 		"get_adguard_stats",
 		"get_bandwidth_stats",
 		"get_client_diagnostics",
+		"get_client_timeline",
+		"get_config_backup_diff",
 		"get_device_drift",
 		"get_device_status",
 		"get_dhcp_leases",
@@ -26,6 +28,7 @@ func TestSentinelToolRegistryContainsOnlyPhaseOneReadTools(t *testing.T) {
 		"get_rf_spectrum",
 		"get_site_clients",
 		"get_topology",
+		"get_topology_path",
 		"get_wan_health",
 		"get_wifi_config_summary",
 		"get_wifi_survey_summary",
@@ -33,8 +36,11 @@ func TestSentinelToolRegistryContainsOnlyPhaseOneReadTools(t *testing.T) {
 		"ping_host",
 		"probe_tcp_port",
 		"query_telemetry_history",
+		"recall_similar_cases",
 		"run_iperf3_test",
 		"search_logs",
+		"summarize_packet_capture",
+		"summarize_telemetry_anomalies",
 		"traceroute_host",
 	}
 	if len(descriptors) != len(want) {
