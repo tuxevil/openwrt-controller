@@ -610,8 +610,23 @@ func QueueSentinelCaseCuration(schema, caseID string) (database.SentinelModelTas
 	return QueueSentinelCurationTask(schema, caseID, prompt)
 }
 
+func sentinelShouldQueueCuration(item SentinelCase, autoCurationEnabled bool) bool {
+	if !autoCurationEnabled {
+		return false
+	}
+	switch strings.ToUpper(strings.TrimSpace(item.Severity)) {
+	case "HIGH", "CRITICAL":
+		return true
+	}
+	return item.Source == "incident" || item.Source == "flow_sense" || item.Source == "brute_force" || item.Source == "log_anomaly"
+}
+
 func MaybeQueueSentinelLearningCuration(schema, caseID string) {
 	if !sentinelBoolEnv(os.Getenv, "SENTINEL_AUTO_CURATION", false) {
+		return
+	}
+	item, err := GetSentinelCase(schema, caseID)
+	if err != nil || !sentinelShouldQueueCuration(item, true) {
 		return
 	}
 	if _, err := QueueSentinelCaseCuration(schema, caseID); err != nil {
