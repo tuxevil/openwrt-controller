@@ -743,6 +743,27 @@ func CreateSentinelProposal(schema, conversationID, caseID, createdBy string, dr
         RETURNING id::text, COALESCE(case_id::text,''), COALESCE(conversation_id::text,''), device_id, config, summary, plan, status,
         COALESCE(blocked_reason,''), created_by, COALESCE(approved_by,''), approved_at, created_at, expires_at`, safeSchema), conversationID, caseID, draft.DeviceID, draft.Config, draft.Summary, plan, status, blockedReason, createdBy).
 		Scan(&proposal.ID, &proposal.CaseID, &proposal.ConversationID, &proposal.DeviceID, &proposal.Config, &proposal.Summary, &proposal.Plan, &proposal.Status, &proposal.BlockedReason, &proposal.CreatedBy, &proposal.ApprovedBy, &proposal.ApprovedAt, &proposal.CreatedAt, &proposal.ExpiresAt)
+	if err == nil {
+		eventName := "proposal_pending"
+		title := "Sentinel creó una propuesta para tu aprobación"
+		if status == "BLOCKED" {
+			eventName = "proposal_blocked"
+			title = "Sentinel creó una propuesta bloqueada"
+		}
+		if _, _, nErr := QueueSentinelNotification(schema, SentinelNotificationInput{
+			Event:      eventName,
+			Severity:   "HIGH",
+			Priority:   "high",
+			Title:      title,
+			Body:       fmt.Sprintf("%s · %s · %s", proposal.Summary, proposal.DeviceID, proposal.Config),
+			DeviceID:   proposal.DeviceID,
+			CaseID:     proposal.CaseID,
+			ProposalID: proposal.ID,
+			DedupeKey:  "proposal:" + proposal.ID,
+		}); nErr != nil {
+			log.Printf("[SENTINEL_NOTIFICATIONS] queue proposal notification failed: %v", nErr)
+		}
+	}
 	return proposal, err
 }
 

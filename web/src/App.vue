@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import api from './services/api'
 import { useAuthStore } from './stores/auth'
 import ChatOpsTerminal from './components/ChatOpsTerminal.vue'
+import SentinelNotificationWatcher from './components/SentinelNotificationWatcher.vue'
 import NavSidebar from './components/shell/NavSidebar.vue'
 import TopCommandBar from './components/shell/TopCommandBar.vue'
 import MobileBottomNav from './components/shell/MobileBottomNav.vue'
@@ -247,6 +248,7 @@ onUnmounted(() => {
     />
 
     <!-- Sentinel Operator Terminal Modal -->
+    <SentinelNotificationWatcher />
     <ChatOpsTerminal v-model="showChatOps" />
   </div>
 </template>

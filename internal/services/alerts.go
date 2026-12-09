@@ -155,11 +155,32 @@ func OpenIncident(schema, incidentType, deviceID, siteID, severity string) {
 			originEvidence["rf_snapshot"] = rf
 		}
 	}
+	caseIDForAlert := ""
 	if caseID, caseErr := OpenSentinelCase(schema, "incident", siteID, deviceID, severity,
 		incidentType+" on "+deviceID, msg, originEvidence); caseErr == nil {
+		caseIDForAlert = caseID
 		QueueAutoSentinelCaseInvestigation(schema, caseID, severity, "incident:"+deviceID+":"+incidentType)
 	} else {
 		log.Printf("[SENTINEL_AI] failed to persist incident case: %v", caseErr)
+	}
+	if sentinelNotificationShouldNotify(severity, "incident_created") {
+		dedupe := fmt.Sprintf("incident:%s:%s:%s", deviceID, incidentType, caseIDForAlert)
+		if caseIDForAlert == "" {
+			dedupe += ":" + time.Now().UTC().Format("200601021504")
+		}
+		if _, _, nErr := QueueSentinelNotification(schema, SentinelNotificationInput{
+			Event:     "incident_created",
+			Severity:  severity,
+			Priority:  "high",
+			Title:     msg,
+			Body:      fmt.Sprintf("Se abrió el incidente %s en el dispositivo %s. Sentinel iniciará una investigación con evidencia acotada.", incidentType, deviceID),
+			SiteID:    siteID,
+			DeviceID:  deviceID,
+			CaseID:    caseIDForAlert,
+			DedupeKey: dedupe,
+		}); nErr != nil {
+			log.Printf("[SENTINEL_NOTIFICATIONS] queue incident notification failed: %v", nErr)
+		}
 	}
 
 	if sentinelBoolEnv(os.Getenv, "SENTINEL_OFFGRID", false) {
@@ -196,11 +217,17 @@ func ResolveIncident(schema, incidentType, deviceID string) {
 }
 
 func notifyTelegram(message string) {
+	if err := notifyTelegramWithError(message); err != nil {
+		log.Printf("[Telegram] send failed: %v", err)
+	}
+}
+
+func notifyTelegramWithError(message string) error {
 	settings := database.GetPlatformSettings()
 	token := decryptIfSealed(settings.TelegramBotToken)
 	chatID := settings.TelegramChatID
 	if token == "" || chatID == "" {
-		return
+		return fmt.Errorf("telegram is not configured")
 	}
 
 	url := fmt.Sprintf("https://api.telegram.org/bot%s/sendMessage", token)
@@ -210,19 +237,22 @@ func notifyTelegram(message string) {
 		"parse_mode": "Markdown",
 	}
 	body, _ := json.Marshal(payload)
-	// Use a context with a short timeout so a stuck Telegram API does not
-	// keep the goroutine around forever. We no longer use the bare
-	// http.Post (which silently dropped errors); NewRequestWithContext
-	// + client.Do lets us log non-2xx.
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewBuffer(body))
-	req.Header.Set("Content-Type", "application/json")
-	if resp, err := http.DefaultClient.Do(req); err != nil {
-		log.Printf("[Telegram] send failed: %v", err)
-	} else {
-		_ = resp.Body.Close()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, url, bytes.NewBuffer(body))
+	if err != nil {
+		return err
 	}
+	req.Header.Set("Content-Type", "application/json")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("telegram returned status %d", resp.StatusCode)
+	}
+	return nil
 }
 
 // decryptIfSealed transparently handles both legacy plaintext tokens and

@@ -95,6 +95,8 @@ func SetupRoutes() *http.ServeMux {
 	mux.HandleFunc("POST /api/sentinel/notes", middleware.WithAuth(handlers.CreateSentinelNoteHandler))
 	mux.HandleFunc("PATCH /api/sentinel/notes/{note_id}", middleware.WithAuth(handlers.UpdateSentinelNoteHandler))
 	mux.HandleFunc("DELETE /api/sentinel/notes/{note_id}", middleware.WithAuth(middleware.RequireAdmin(handlers.DeleteSentinelNoteHandler)))
+	mux.HandleFunc("GET /api/sentinel/notifications", middleware.WithAuth(handlers.ListSentinelNotificationsHandler))
+	mux.HandleFunc("POST /api/sentinel/notifications/{notification_id}/ack", middleware.WithAuth(handlers.AckSentinelNotificationHandler))
 	mux.HandleFunc("GET /api/sentinel/proposals", middleware.WithAuth(handlers.ListSentinelProposalsHandler))
 	mux.HandleFunc("POST /api/sentinel/proposals/{proposal_id}/approve", middleware.WithAuth(middleware.RequireAdmin(handlers.ApproveSentinelProposalHandler)))
 	mux.HandleFunc("POST /api/sentinel/proposals/{proposal_id}/reject", middleware.WithAuth(middleware.RequireAdmin(handlers.RejectSentinelProposalHandler)))

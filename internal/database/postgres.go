@@ -487,6 +487,34 @@ func createTenantTables(schema string) error {
 	);
 	CREATE INDEX IF NOT EXISTS idx_sentinel_proposals_status ON sentinel_proposals(status, created_at DESC);
 
+	CREATE TABLE IF NOT EXISTS sentinel_notifications (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		event VARCHAR(64) NOT NULL,
+		severity VARCHAR(32) NOT NULL DEFAULT 'HIGH',
+		priority VARCHAR(32) NOT NULL DEFAULT 'normal',
+		title TEXT NOT NULL,
+		body TEXT NOT NULL DEFAULT '',
+		site_id UUID REFERENCES sites(id) ON DELETE CASCADE,
+		device_id VARCHAR(50) REFERENCES devices(id) ON DELETE CASCADE,
+		case_id UUID REFERENCES sentinel_cases(id) ON DELETE SET NULL,
+		proposal_id UUID REFERENCES sentinel_proposals(id) ON DELETE SET NULL,
+		dedupe_key TEXT NOT NULL DEFAULT '',
+		status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+		attempts INTEGER NOT NULL DEFAULT 0,
+		last_error TEXT NOT NULL DEFAULT '',
+		next_attempt_at TIMESTAMP WITH TIME ZONE,
+		ha_delivered_at TIMESTAMP WITH TIME ZONE,
+		telegram_delivered_at TIMESTAMP WITH TIME ZONE,
+		browser_ack_at TIMESTAMP WITH TIME ZONE,
+		acknowledged_by VARCHAR(100) NOT NULL DEFAULT '',
+		acknowledged_at TIMESTAMP WITH TIME ZONE,
+		created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+		CHECK (status IN ('PENDING','DELIVERED','ACKNOWLEDGED','FAILED'))
+	);
+	CREATE INDEX IF NOT EXISTS idx_sentinel_notifications_dedupe ON sentinel_notifications(dedupe_key, created_at DESC);
+	CREATE INDEX IF NOT EXISTS idx_sentinel_notifications_unread ON sentinel_notifications(browser_ack_at, created_at DESC);
+
 	CREATE TABLE IF NOT EXISTS shaping_rules (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 		device_id VARCHAR(50) REFERENCES devices(id) ON DELETE CASCADE,
@@ -797,6 +825,21 @@ func createTenantTables(schema string) error {
 			created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP, expires_at TIMESTAMP WITH TIME ZONE NOT NULL,
 			CHECK (status IN ('PENDING','APPROVING','APPROVED','REJECTED','BLOCKED','FAILED')) )`, quotedSchema, quotedSchema, quotedSchema, quotedSchema),
 		fmt.Sprintf("CREATE INDEX IF NOT EXISTS idx_sentinel_proposals_status ON %s.sentinel_proposals(status, created_at DESC)", quotedSchema),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.sentinel_notifications (
+			id UUID PRIMARY KEY DEFAULT gen_random_uuid(), event VARCHAR(64) NOT NULL,
+			severity VARCHAR(32) NOT NULL DEFAULT 'HIGH', priority VARCHAR(32) NOT NULL DEFAULT 'normal',
+			title TEXT NOT NULL, body TEXT NOT NULL DEFAULT '', site_id UUID REFERENCES %s.sites(id) ON DELETE CASCADE,
+			device_id VARCHAR(50) REFERENCES %s.devices(id) ON DELETE CASCADE,
+			case_id UUID REFERENCES %s.sentinel_cases(id) ON DELETE SET NULL,
+			proposal_id UUID REFERENCES %s.sentinel_proposals(id) ON DELETE SET NULL,
+			dedupe_key TEXT NOT NULL DEFAULT '', status VARCHAR(32) NOT NULL DEFAULT 'PENDING', attempts INTEGER NOT NULL DEFAULT 0,
+			last_error TEXT NOT NULL DEFAULT '', next_attempt_at TIMESTAMP WITH TIME ZONE, ha_delivered_at TIMESTAMP WITH TIME ZONE,
+			telegram_delivered_at TIMESTAMP WITH TIME ZONE, browser_ack_at TIMESTAMP WITH TIME ZONE,
+			acknowledged_by VARCHAR(100) NOT NULL DEFAULT '', acknowledged_at TIMESTAMP WITH TIME ZONE,
+			created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+			CHECK (status IN ('PENDING','DELIVERED','ACKNOWLEDGED','FAILED')) )`, quotedSchema, quotedSchema, quotedSchema, quotedSchema, quotedSchema),
+		fmt.Sprintf("CREATE INDEX IF NOT EXISTS idx_sentinel_notifications_dedupe ON %s.sentinel_notifications(dedupe_key, created_at DESC)", quotedSchema),
+		fmt.Sprintf("CREATE INDEX IF NOT EXISTS idx_sentinel_notifications_unread ON %s.sentinel_notifications(browser_ack_at, created_at DESC)", quotedSchema),
 		fmt.Sprintf("ALTER TABLE %s.wifi_survey_points ADD COLUMN IF NOT EXISTS client_sample_id VARCHAR(64)", quotedSchema),
 		fmt.Sprintf("CREATE UNIQUE INDEX IF NOT EXISTS uq_wifi_survey_points_client_sample ON %s.wifi_survey_points(survey_id, client_sample_id) WHERE client_sample_id IS NOT NULL", quotedSchema),
 		fmt.Sprintf("ALTER TABLE %s.wifi_survey_points ADD COLUMN IF NOT EXISTS missing_reason VARCHAR(40) NOT NULL DEFAULT ''", quotedSchema),

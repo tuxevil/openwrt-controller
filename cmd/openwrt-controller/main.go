@@ -117,6 +117,7 @@ func main() {
 	services.StartSentinelOptionalModelTaskWorker(sentinelStopCh)
 	services.StartSentinelLearningMaintenance(sentinelStopCh)
 	services.StartSentinelDailyReports(sentinelStopCh)
+	services.StartSentinelNotificationWorker(sentinelStopCh)
 	defer close(sentinelStopCh)
 
 	// Build the route mux and wrap it with the metrics middleware.

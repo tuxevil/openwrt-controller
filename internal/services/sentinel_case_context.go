@@ -1101,6 +1101,21 @@ func InvestigateSentinelCaseContext(schema, caseID string) {
 		// #nosec G201 -- safeSchema is validated by sentinelSchema; values are parameterized.
 		_, _ = database.DB.Exec(fmt.Sprintf("UPDATE %s.sentinel_cases SET status = 'OPEN', summary = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2 AND status = 'INVESTIGATING'", safeSchema), "Investigation failed: "+err.Error(), caseID)
 		logSentinelInvestigationError(caseID, err)
+		if sentinelNotificationShouldNotify(item.Severity, "investigation_failed") {
+			if _, _, nErr := QueueSentinelNotification(schema, SentinelNotificationInput{
+				Event:     "investigation_failed",
+				Severity:  item.Severity,
+				Priority:  "high",
+				Title:     "La investigación automática de Sentinel falló",
+				Body:      item.Title + ": " + err.Error(),
+				SiteID:    item.SiteID,
+				DeviceID:  item.DeviceID,
+				CaseID:    caseID,
+				DedupeKey: "investigation_failed:" + caseID,
+			}); nErr != nil {
+				logSentinelInvestigationError(caseID, nErr)
+			}
+		}
 		return
 	}
 	investigationID := uuid.NewString()
