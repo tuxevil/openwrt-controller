@@ -17,6 +17,13 @@ const (
 	sentinelMaxResultLen = 16000
 )
 
+type SentinelExpectedOutcome struct {
+	Metric          string `json:"metric"`
+	Direction       string `json:"direction"`
+	WindowMinutes   int    `json:"window_minutes,omitempty"`
+	BaselineSummary string `json:"baseline_summary,omitempty"`
+}
+
 // SentinelToolCall is the only model-controlled operation that can reach the
 // trusted Tool Registry. Registry metadata and handlers are controller-owned.
 type SentinelToolCall struct {
@@ -27,12 +34,21 @@ type SentinelToolCall struct {
 // SentinelProposalDraft is a typed, approval-gated device change proposed by
 // the model. It is never executed as part of an investigation.
 type SentinelProposalDraft struct {
-	Summary       string       `json:"summary"`
-	DeviceID      string       `json:"device_id"`
-	Config        string       `json:"config"`
-	Commands      []UciCommand `json:"commands"`
-	HealthChecks  []string     `json:"health_checks,omitempty"`
-	BlockedReason string       `json:"blocked_reason,omitempty"`
+	Summary           string       `json:"summary"`
+	DeviceID          string       `json:"device_id"`
+	Config            string       `json:"config"`
+	Commands          []UciCommand `json:"commands"`
+	HealthChecks      []string     `json:"health_checks,omitempty"`
+	BlockedReason     string       `json:"blocked_reason,omitempty"`
+	Kind              string       `json:"kind,omitempty"`
+	OperationalAction string       `json:"operational_action,omitempty"`
+	ClientMAC         string       `json:"client_mac,omitempty"`
+	Service           string       `json:"service,omitempty"`
+	// Semantic intent fields (Harness v4.4): when IntentKind is set, Config/Commands
+	// are derived by the deterministic compiler instead of trusting model UCI.
+	IntentKind        string            `json:"intent_kind,omitempty"`
+	IntentParams      map[string]string `json:"intent_params,omitempty"`
+	ExpectedOutcome   SentinelExpectedOutcome `json:"expected_outcome,omitempty"`
 }
 
 type sentinelAssistantTurn struct {

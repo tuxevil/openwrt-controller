@@ -12,13 +12,17 @@ import (
 // change. operation_id identifies one attempt; plan_hash identifies the
 // immutable command content and may be reused by a later reconciliation.
 type DeviceOperationPlan struct {
-	OperationID  string       `json:"operation_id"`
-	PlanHash     string       `json:"plan_hash"`
-	Generation   int64        `json:"generation,omitempty"`
-	Config       string       `json:"config"`
-	Commands     []UciCommand `json:"commands"`
-	HealthChecks []string     `json:"health_checks,omitempty"`
-	AutoConfirm  bool         `json:"auto_confirm"`
+	OperationID       string       `json:"operation_id"`
+	PlanHash          string       `json:"plan_hash"`
+	Generation        int64        `json:"generation,omitempty"`
+	Config            string       `json:"config"`
+	Commands          []UciCommand `json:"commands"`
+	HealthChecks      []string     `json:"health_checks,omitempty"`
+	AutoConfirm       bool         `json:"auto_confirm"`
+	Kind              string       `json:"kind,omitempty"`
+	OperationalAction string       `json:"operational_action,omitempty"`
+	ClientMAC         string       `json:"client_mac,omitempty"`
+	Service           string       `json:"service,omitempty"`
 }
 
 func validDeviceOperationID(id string) bool {

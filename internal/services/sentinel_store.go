@@ -723,6 +723,10 @@ func CreateSentinelProposal(schema, conversationID, caseID, createdBy string, dr
 		if err != nil {
 			return SentinelProposal{}, err
 		}
+		operation.Kind = draft.Kind
+		operation.OperationalAction = draft.OperationalAction
+		operation.ClientMAC = draft.ClientMAC
+		operation.Service = draft.Service
 		plan, err = json.Marshal(operation)
 		if err != nil {
 			return SentinelProposal{}, err
@@ -818,6 +822,20 @@ func ApproveSentinelProposal(ctx context.Context, schema, proposalID, username s
 	if err != nil {
 		return DeviceOperationPlan{}, err
 	}
+	// Operational (R2) proposals execute controller-side after approval instead
+	// of being queued as a UCI device operation. Peek at the stored plan first.
+	if _, hasTx := ctx.Value(database.TxKey).(*sql.Tx); !hasTx && database.DB != nil {
+		var peekPlan []byte
+		// #nosec G201 -- safeSchema is validated by sentinelSchema; values are parameterized.
+		peekErr := database.DB.QueryRowContext(ctx, fmt.Sprintf(`SELECT plan FROM %s.sentinel_proposals
+			WHERE id = $1 AND status = 'PENDING' AND COALESCE(BTRIM(blocked_reason), '') = '' AND expires_at > CURRENT_TIMESTAMP`, safeSchema), proposalID).Scan(&peekPlan)
+		if peekErr == nil {
+			var peek DeviceOperationPlan
+			if jsonErr := json.Unmarshal(peekPlan, &peek); jsonErr == nil && peek.Kind == "operational_action" {
+				return approveOperationalSentinelProposal(ctx, schema, safeSchema, proposalID, username, peek)
+			}
+		}
+	}
 	tx, ok := ctx.Value(database.TxKey).(*sql.Tx)
 	if !ok {
 		tx, err = database.DB.BeginTx(ctx, nil)
@@ -869,6 +887,52 @@ func ApproveSentinelProposal(ctx context.Context, schema, proposalID, username s
 		return DeviceOperationPlan{}, err
 	}
 	if err := tx.Commit(); err != nil {
+		return DeviceOperationPlan{}, err
+	}
+	scheduleSentinelPostChangeVerification(safeSchema, proposalID, deviceID, operation.Generation)
+	return operation, nil
+}
+
+func approveOperationalSentinelProposal(ctx context.Context, schema, safeSchema, proposalID, username string, operation DeviceOperationPlan) (DeviceOperationPlan, error) {
+	tx, err := database.DB.BeginTx(ctx, nil)
+	if err != nil {
+		return DeviceOperationPlan{}, err
+	}
+	defer tx.Rollback()
+	var deviceID, siteID string
+	// #nosec G201 -- safeSchema is validated by sentinelSchema; values are parameterized.
+	err = tx.QueryRowContext(ctx, fmt.Sprintf(`UPDATE %[1]s.sentinel_proposals AS proposal SET status = 'APPROVING'
+		WHERE proposal.id = $1 AND proposal.status = 'PENDING'
+		  AND COALESCE(BTRIM(proposal.blocked_reason), '') = '' AND proposal.expires_at > CURRENT_TIMESTAMP
+		  AND EXISTS (
+		      SELECT 1 FROM %[1]s.devices AS device
+		      LEFT JOIN %[1]s.sentinel_cases AS related_case ON related_case.id = proposal.case_id
+		      WHERE device.id = proposal.device_id
+		        AND (related_case.site_id IS NULL OR device.site_id = related_case.site_id)
+		        AND (related_case.device_id IS NULL OR device.id = related_case.device_id)
+		      FOR UPDATE OF device
+		  )
+		RETURNING proposal.device_id, COALESCE((SELECT site_id::text FROM %[1]s.devices WHERE id = proposal.device_id), '')`, safeSchema), proposalID).Scan(&deviceID, &siteID)
+	if err == sql.ErrNoRows {
+		return DeviceOperationPlan{}, fmt.Errorf("proposal expired, blocked, outside current Case scope, or already handled")
+	}
+	if err != nil {
+		return DeviceOperationPlan{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return DeviceOperationPlan{}, err
+	}
+
+	output, execErr := executeSentinelOperationalAction(ctx, schema, siteID, deviceID, operation)
+	if execErr != nil {
+		// #nosec G201 -- safeSchema is validated by sentinelSchema; values are parameterized.
+		_, _ = database.DB.Exec(fmt.Sprintf(`UPDATE %s.sentinel_proposals SET status = 'FAILED', blocked_reason = $2 WHERE id = $1`, safeSchema), proposalID, redactSentinelSecrets(execErr.Error()))
+		return DeviceOperationPlan{}, execErr
+	}
+	_ = output
+	// #nosec G201 -- safeSchema is validated by sentinelSchema; values are parameterized.
+	if _, err := database.DB.Exec(fmt.Sprintf(`UPDATE %s.sentinel_proposals SET status = 'APPROVED', approved_by = $1,
+		approved_at = CURRENT_TIMESTAMP WHERE id = $2`, safeSchema), username, proposalID); err != nil {
 		return DeviceOperationPlan{}, err
 	}
 	scheduleSentinelPostChangeVerification(safeSchema, proposalID, deviceID, operation.Generation)

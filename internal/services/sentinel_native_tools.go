@@ -303,10 +303,14 @@ func handleSentinelOperationalActionToolCall(schema string, compiled SentinelCom
 	}
 
 	draft := SentinelProposalDraft{
-		Summary:  strings.TrimSpace(redactSentinelSecrets(req.Summary)),
-		DeviceID: req.DeviceID,
-		Config:   "system",
-		Commands: []UciCommand{{Action: "set", Config: "system", Section: "@system[0]", Option: "notes", Value: "op:" + req.Action}},
+		Summary:           strings.TrimSpace(redactSentinelSecrets(req.Summary)),
+		DeviceID:          req.DeviceID,
+		Config:            "system",
+		Commands:          []UciCommand{{Action: "set", Config: "system", Section: "@system[0]", Option: "notes", Value: "op:" + req.Action}},
+		Kind:              "operational_action",
+		OperationalAction: req.Action,
+		ClientMAC:         strings.TrimSpace(req.MAC),
+		Service:           strings.TrimSpace(req.Service),
 	}
 	if err := sentinelCaseAllowsProposal(schema, compiled, &draft); err != nil {
 		draft.BlockedReason = err.Error()
