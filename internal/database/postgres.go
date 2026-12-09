@@ -515,6 +515,25 @@ func createTenantTables(schema string) error {
 	CREATE INDEX IF NOT EXISTS idx_sentinel_notifications_dedupe ON sentinel_notifications(dedupe_key, created_at DESC);
 	CREATE INDEX IF NOT EXISTS idx_sentinel_notifications_unread ON sentinel_notifications(browser_ack_at, created_at DESC);
 
+	CREATE TABLE IF NOT EXISTS sentinel_verifications (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		proposal_id UUID NOT NULL REFERENCES sentinel_proposals(id) ON DELETE CASCADE,
+		case_id UUID REFERENCES sentinel_cases(id) ON DELETE SET NULL,
+		device_id VARCHAR(50) NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
+		site_id UUID REFERENCES sites(id) ON DELETE SET NULL,
+		target_generation BIGINT NOT NULL DEFAULT 0,
+		baseline JSONB NOT NULL DEFAULT '{}',
+		expected JSONB NOT NULL DEFAULT '{}',
+		status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+		outcome VARCHAR(32) NOT NULL DEFAULT '',
+		checks JSONB NOT NULL DEFAULT '{}',
+		due_at TIMESTAMP WITH TIME ZONE NOT NULL,
+		evaluated_at TIMESTAMP WITH TIME ZONE,
+		created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+		CHECK (status IN ('PENDING','SUCCESS','NEUTRAL','REGRESSION','INCONCLUSIVE','FAILED'))
+	);
+	CREATE INDEX IF NOT EXISTS idx_sentinel_verifications_due ON sentinel_verifications(status, due_at);
+
 	CREATE TABLE IF NOT EXISTS shaping_rules (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 		device_id VARCHAR(50) REFERENCES devices(id) ON DELETE CASCADE,
@@ -840,6 +859,15 @@ func createTenantTables(schema string) error {
 			CHECK (status IN ('PENDING','DELIVERED','ACKNOWLEDGED','FAILED')) )`, quotedSchema, quotedSchema, quotedSchema, quotedSchema, quotedSchema),
 		fmt.Sprintf("CREATE INDEX IF NOT EXISTS idx_sentinel_notifications_dedupe ON %s.sentinel_notifications(dedupe_key, created_at DESC)", quotedSchema),
 		fmt.Sprintf("CREATE INDEX IF NOT EXISTS idx_sentinel_notifications_unread ON %s.sentinel_notifications(browser_ack_at, created_at DESC)", quotedSchema),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.sentinel_verifications (
+			id UUID PRIMARY KEY DEFAULT gen_random_uuid(), proposal_id UUID NOT NULL REFERENCES %s.sentinel_proposals(id) ON DELETE CASCADE,
+			case_id UUID REFERENCES %s.sentinel_cases(id) ON DELETE SET NULL, device_id VARCHAR(50) NOT NULL REFERENCES %s.devices(id) ON DELETE CASCADE,
+			site_id UUID REFERENCES %s.sites(id) ON DELETE SET NULL, target_generation BIGINT NOT NULL DEFAULT 0,
+			baseline JSONB NOT NULL DEFAULT '{}', expected JSONB NOT NULL DEFAULT '{}', status VARCHAR(32) NOT NULL DEFAULT 'PENDING',
+			outcome VARCHAR(32) NOT NULL DEFAULT '', checks JSONB NOT NULL DEFAULT '{}', due_at TIMESTAMP WITH TIME ZONE NOT NULL,
+			evaluated_at TIMESTAMP WITH TIME ZONE, created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+			CHECK (status IN ('PENDING','SUCCESS','NEUTRAL','REGRESSION','INCONCLUSIVE','FAILED')) )`, quotedSchema, quotedSchema, quotedSchema, quotedSchema, quotedSchema),
+		fmt.Sprintf("CREATE INDEX IF NOT EXISTS idx_sentinel_verifications_due ON %s.sentinel_verifications(status, due_at)", quotedSchema),
 		fmt.Sprintf("ALTER TABLE %s.wifi_survey_points ADD COLUMN IF NOT EXISTS client_sample_id VARCHAR(64)", quotedSchema),
 		fmt.Sprintf("CREATE UNIQUE INDEX IF NOT EXISTS uq_wifi_survey_points_client_sample ON %s.wifi_survey_points(survey_id, client_sample_id) WHERE client_sample_id IS NOT NULL", quotedSchema),
 		fmt.Sprintf("ALTER TABLE %s.wifi_survey_points ADD COLUMN IF NOT EXISTS missing_reason VARCHAR(40) NOT NULL DEFAULT ''", quotedSchema),

@@ -23,6 +23,9 @@ type DeviceOperationPlan struct {
 	OperationalAction string       `json:"operational_action,omitempty"`
 	ClientMAC         string       `json:"client_mac,omitempty"`
 	Service           string       `json:"service,omitempty"`
+	ExpectedMetric    string       `json:"expected_metric,omitempty"`
+	ExpectedDirection string       `json:"expected_direction,omitempty"`
+	ExpectedWindowMin int          `json:"expected_window_minutes,omitempty"`
 }
 
 func validDeviceOperationID(id string) bool {

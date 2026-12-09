@@ -727,6 +727,9 @@ func CreateSentinelProposal(schema, conversationID, caseID, createdBy string, dr
 		operation.OperationalAction = draft.OperationalAction
 		operation.ClientMAC = draft.ClientMAC
 		operation.Service = draft.Service
+		operation.ExpectedMetric = draft.ExpectedOutcome.Metric
+		operation.ExpectedDirection = draft.ExpectedOutcome.Direction
+		operation.ExpectedWindowMin = draft.ExpectedOutcome.WindowMinutes
 		plan, err = json.Marshal(operation)
 		if err != nil {
 			return SentinelProposal{}, err
@@ -889,7 +892,7 @@ func ApproveSentinelProposal(ctx context.Context, schema, proposalID, username s
 	if err := tx.Commit(); err != nil {
 		return DeviceOperationPlan{}, err
 	}
-	scheduleSentinelPostChangeVerification(safeSchema, proposalID, deviceID, operation.Generation)
+	scheduleSentinelPostChangeVerification(schema, proposalID, deviceID, operation)
 	return operation, nil
 }
 
@@ -935,35 +938,8 @@ func approveOperationalSentinelProposal(ctx context.Context, schema, safeSchema,
 		approved_at = CURRENT_TIMESTAMP WHERE id = $2`, safeSchema), username, proposalID); err != nil {
 		return DeviceOperationPlan{}, err
 	}
-	scheduleSentinelPostChangeVerification(safeSchema, proposalID, deviceID, operation.Generation)
+	scheduleSentinelPostChangeVerification(schema, proposalID, deviceID, operation)
 	return operation, nil
-}
-
-func scheduleSentinelPostChangeVerification(safeSchema, proposalID, deviceID string, targetGen int64) {
-	if database.DB == nil {
-		return
-	}
-	go func() {
-		timer := time.NewTimer(2 * time.Minute)
-		defer timer.Stop()
-		<-timer.C
-		var status string
-		var observedGen int64
-		var openCrit int
-		// #nosec G201 -- safeSchema is validated by sentinelSchema.
-		err := database.DB.QueryRow(fmt.Sprintf(`SELECT COALESCE(status,''), observed_generation,
-			(SELECT count(*) FROM %[1]s.incidents WHERE device_id = $1 AND status = 'OPEN' AND severity IN ('HIGH','CRITICAL'))
-			FROM %[1]s.devices WHERE id = $1`, safeSchema), deviceID).Scan(&status, &observedGen, &openCrit)
-		outcome := "NEUTRAL"
-		switch {
-		case err != nil || openCrit > 0 || status != "Adopted":
-			outcome = "REGRESSION"
-		case targetGen > 0 && observedGen >= targetGen:
-			outcome = "SUCCESS"
-		}
-		log.Printf("[SENTINEL_VERIFIER] proposal=%s device=%s outcome=%s status=%s observed_gen=%d target_gen=%d open_crit=%d",
-			proposalID, deviceID, outcome, status, observedGen, targetGen, openCrit)
-	}()
 }
 
 func RejectSentinelProposal(schema, proposalID, username, reason string) error {
