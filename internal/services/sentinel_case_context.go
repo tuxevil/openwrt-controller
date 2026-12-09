@@ -890,7 +890,7 @@ func executeSentinelCaseRun(ctx context.Context, schema, runID string) (Sentinel
 	}
 	var proposal *SentinelProposal
 	proposalID := ""
-	if result.Proposal != nil {
+	if result.Proposal != nil && sentinelAutonomyMode(os.Getenv) != "observe" {
 		created, proposalErr := CreateSentinelProposal(schema, conversationID, caseID, createdBy, result.Proposal)
 		if proposalErr != nil {
 			if errors.Is(proposalErr, ErrSentinelProposalUnknownDevice) {
@@ -899,6 +899,7 @@ func executeSentinelCaseRun(ctx context.Context, schema, runID string) (Sentinel
 				return result, nil, caseID, proposalErr
 			}
 		} else {
+			maybeAutoApproveGuardedProposal(schema, &created)
 			proposal = &created
 			proposalID = created.ID
 		}
@@ -1131,9 +1132,11 @@ func InvestigateSentinelCaseContext(schema, caseID string) {
 	if err != nil {
 		logSentinelInvestigationError(caseID, err)
 	}
-	if result.Proposal != nil {
-		if _, err := CreateSentinelProposal(schema, "", caseID, "system", result.Proposal); err != nil {
+	if result.Proposal != nil && sentinelAutonomyMode(os.Getenv) != "observe" {
+		if created, err := CreateSentinelProposal(schema, "", caseID, "system", result.Proposal); err != nil {
 			logSentinelInvestigationError(caseID, err)
+		} else {
+			maybeAutoApproveGuardedProposal(schema, &created)
 		}
 	}
 }

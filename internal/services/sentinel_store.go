@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"strings"
 	"sync"
 	"time"
@@ -167,12 +168,13 @@ func RunSentinelMessage(schema, runID string) {
 		return
 	}
 	proposalID := ""
-	if result.Proposal != nil {
+	if result.Proposal != nil && sentinelAutonomyMode(os.Getenv) != "observe" {
 		proposal, proposalErr := CreateSentinelProposal(schema, conversationID, "", createdBy, result.Proposal)
 		if proposalErr != nil {
 			failSentinelRun(safeSchema, runID, proposalErr)
 			return
 		}
+		maybeAutoApproveGuardedProposal(schema, &proposal)
 		proposalID = proposal.ID
 	}
 	evidence, evidenceErr := json.Marshal(result.Evidence)
@@ -316,13 +318,14 @@ func ProcessSentinelMessageForSite(schema, conversationID, query, siteID, create
 	if err := appendSentinelMessage(schema, conversationID, "assistant", result.Answer, metadata); err != nil {
 		return result, nil, err
 	}
-	if result.Proposal == nil {
+	if result.Proposal == nil || sentinelAutonomyMode(os.Getenv) == "observe" {
 		return result, nil, nil
 	}
 	proposal, err := CreateSentinelProposal(schema, conversationID, "", createdBy, result.Proposal)
 	if err != nil {
 		return result, nil, err
 	}
+	maybeAutoApproveGuardedProposal(schema, &proposal)
 	return result, &proposal, nil
 }
 
@@ -513,9 +516,11 @@ func InvestigateSentinelCase(schema, caseID string) {
 	if updateErr != nil {
 		logSentinelInvestigationError(caseID, updateErr)
 	}
-	if result.Proposal != nil {
-		if _, err := CreateSentinelProposal(schema, "", caseID, "system", result.Proposal); err != nil {
+	if result.Proposal != nil && sentinelAutonomyMode(os.Getenv) != "observe" {
+		if created, err := CreateSentinelProposal(schema, "", caseID, "system", result.Proposal); err != nil {
 			logSentinelInvestigationError(caseID, err)
+		} else {
+			maybeAutoApproveGuardedProposal(schema, &created)
 		}
 	}
 }
