@@ -2,6 +2,7 @@
 import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '../services/api'
+import SentinelMarkdown from './SentinelMarkdown.vue'
 
 const route = useRoute()
 
@@ -270,7 +271,8 @@ function renderTable(rows) {
           
           <!-- Sentinel Summary -->
           <div v-else-if="item.type === 'sentinel_summary'" class="text-neon-green text-sm flex gap-2 break-words">
-            <span class="opacity-70 shrink-0">[SENTINEL]</span> <span class="min-w-0 whitespace-pre-wrap">{{ item.text }}</span>
+            <span class="opacity-70 shrink-0">[SENTINEL]</span>
+            <SentinelMarkdown :text="item.text" class="min-w-0 flex-1" />
           </div>
 
           <!-- Sentinel Data Render (ASCII Grid) -->

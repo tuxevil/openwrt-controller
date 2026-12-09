@@ -1,4 +1,4 @@
-// @vitest-environment happy-dom
+// @vitest-environment jsdom
 
 import { flushPromises, mount } from '@vue/test-utils'
 import { createMemoryHistory, createRouter } from 'vue-router'
@@ -65,6 +65,33 @@ describe('ChatOpsTerminal', () => {
     )
     expect(wrapper.text()).toContain('connected_clients')
     expect(wrapper.text()).not.toContain('[object Object]')
+
+    wrapper.unmount()
+  })
+
+  it('renders Sentinel markdown answers as formatted HTML instead of literal markup', async () => {
+    vi.spyOn(api.client, 'post')
+      .mockResolvedValueOnce({ data: { id: 'conversation-markdown' } })
+      .mockResolvedValueOnce({
+        status: 200,
+        data: {
+          answer: '# Reporte\n\n| Nodo | Estado |\n| --- | --- |\n| **mr8300** | Online |\n\n<script>alert(1)</script>',
+          evidence: [],
+          proposal: null
+        }
+      })
+
+    const wrapper = mount(ChatOpsTerminal, { props: { modelValue: true } })
+
+    await wrapper.get('input').setValue('dame un reporte')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('.sentinel-markdown h1').exists()).toBe(true)
+    expect(wrapper.find('.sentinel-markdown h1').text()).toBe('Reporte')
+    expect(wrapper.find('.sentinel-markdown table').exists()).toBe(true)
+    expect(wrapper.find('.sentinel-markdown strong').text()).toBe('mr8300')
+    expect(wrapper.find('script').exists()).toBe(false)
 
     wrapper.unmount()
   })

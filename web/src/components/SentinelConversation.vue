@@ -36,7 +36,8 @@
     </div>
     <article v-for="message in messages" :key="message.id" class="mt-4 border-t border-slate-700 pt-3">
       <h3 class="font-semibold">{{ message.role === 'assistant' ? 'Sentinel' : 'Consulta' }}</h3>
-      <p class="whitespace-pre-wrap">{{ message.content }}</p>
+      <SentinelMarkdown v-if="message.role === 'assistant'" :text="message.content" />
+      <p v-else class="whitespace-pre-wrap">{{ message.content }}</p>
       <p v-if="message.metadata?.case_id" class="text-sm text-slate-300">Caso {{ message.metadata.case_id }}</p>
     </article>
     <form class="mt-3 grid gap-2" @submit.prevent="ask">
@@ -59,7 +60,7 @@
     <p v-if="error" class="mt-3 text-red-300" role="alert">{{ error }}</p>
     <article v-for="turn in turns" :key="turn.id" class="mt-4 border-t border-slate-700 pt-3">
       <h3 class="font-semibold">{{ turn.query }}</h3>
-      <p class="mt-2 whitespace-pre-wrap">{{ turn.answer }}</p>
+      <SentinelMarkdown :text="turn.answer" class="mt-2" />
       <p v-if="stopReasons[turn.evidence?.stop_reason]" class="text-sm text-slate-300">
         {{ stopReasons[turn.evidence.stop_reason] }}
       </p>
@@ -75,6 +76,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import api from '../services/api';
+import SentinelMarkdown from './SentinelMarkdown.vue';
 
 const stopReasons = {
   timeout: 'Tiempo de investigación agotado.',
