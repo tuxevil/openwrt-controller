@@ -19,6 +19,7 @@ import (
 // intentionally NOT registered in SentinelToolRegistry and never exposed via MCP.
 const sentinelProposeConfigChangeTool = "propose_config_change"
 const sentinelProposeOperationalActionTool = "propose_operational_action"
+const sentinelProposeNetworkIntentTool = "propose_network_intent"
 const sentinelSaveOperatorNoteTool = "save_operator_note"
 
 type aiChatMessage struct {
@@ -238,6 +239,7 @@ func sentinelNativeCatalogForNames(allowed []string, includeProposal bool) []map
 	if includeProposal {
 		tools = append(tools, sentinelProposeConfigChangeSpec())
 		tools = append(tools, sentinelProposeOperationalActionSpec())
+		tools = append(tools, sentinelProposeNetworkIntentSpec())
 		tools = append(tools, sentinelSaveOperatorNoteSpec())
 	}
 	return tools
@@ -322,6 +324,70 @@ func handleSentinelOperationalActionToolCall(schema string, compiled SentinelCom
 		"action":    req.Action,
 		"device_id": req.DeviceID,
 		"executed":  false,
+	})
+	return &draft, string(resp), true
+}
+
+func sentinelProposeNetworkIntentSpec() map[string]any {
+	return map[string]any{
+		"type": "function",
+		"function": map[string]any{
+			"name":        sentinelProposeNetworkIntentTool,
+			"description": "Compile a semantic NetworkIntent (wifi.channel.set, wifi.tx_power.set, system.hostname.set, sqm.download.set, sqm.upload.set) into a deterministic approval-gated UCI draft. Prefer this over raw propose_config_change when the intent fits.",
+			"parameters": map[string]any{
+				"type":                 "object",
+				"additionalProperties": false,
+				"required":             []string{"intent_kind", "device_id", "summary", "params"},
+				"properties": map[string]any{
+					"intent_kind": map[string]any{"type": "string", "description": "Semantic intent kind", "maxLength": 64},
+					"device_id":   map[string]any{"type": "string", "description": "Managed controller device_id", "maxLength": 128},
+					"summary":     map[string]any{"type": "string", "description": "Concise explanation", "maxLength": 500},
+					"params": map[string]any{
+						"type":                 "object",
+						"additionalProperties": map[string]any{"type": "string"},
+						"description":          "Intent parameters as strings (section, channel, txpower, value, hostname)",
+					},
+					"expected_metric":   map[string]any{"type": "string", "description": "Optional expected metric name", "maxLength": 128},
+					"expected_direction": map[string]any{"type": "string", "description": "Optional: decrease, increase, or stable", "maxLength": 32},
+					"expected_window_minutes": map[string]any{"type": "integer", "description": "Verification window in minutes"},
+				},
+			},
+		},
+	}
+}
+
+func handleSentinelNetworkIntentToolCall(schema string, compiled SentinelCompiledContext, rawArgs json.RawMessage) (*SentinelProposalDraft, string, bool) {
+	var req struct {
+		IntentKind            string            `json:"intent_kind"`
+		DeviceID              string            `json:"device_id"`
+		Summary               string            `json:"summary"`
+		Params                map[string]string `json:"params"`
+		ExpectedMetric        string            `json:"expected_metric"`
+		ExpectedDirection     string            `json:"expected_direction"`
+		ExpectedWindowMinutes int               `json:"expected_window_minutes"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(rawArgs))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&req); err != nil {
+		resp, _ := json.Marshal(map[string]any{"status": "invalid_arguments", "error": err.Error(), "executed": false})
+		return nil, string(resp), false
+	}
+	draft, preview, err := compileSentinelNetworkIntent(req.DeviceID, req.Summary, req.IntentKind, req.Params)
+	if err != nil {
+		resp, _ := json.Marshal(map[string]any{"status": "blocked", "blocked_reason": err.Error(), "executed": false})
+		return nil, string(resp), false
+	}
+	draft.ExpectedOutcome = SentinelExpectedOutcome{
+		Metric: req.ExpectedMetric, Direction: req.ExpectedDirection, WindowMinutes: req.ExpectedWindowMinutes,
+	}
+	if err := sentinelCaseAllowsProposal(schema, compiled, &draft); err != nil {
+		draft.BlockedReason = err.Error()
+		resp, _ := json.Marshal(map[string]any{"status": "blocked", "blocked_reason": err.Error(), "preview": preview, "executed": false})
+		return &draft, string(resp), false
+	}
+	resp, _ := json.Marshal(map[string]any{
+		"status": "draft_recorded_pending_approval", "intent_kind": req.IntentKind,
+		"device_id": req.DeviceID, "preview": preview, "executed": false,
 	})
 	return &draft, string(resp), true
 }

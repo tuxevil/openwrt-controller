@@ -395,6 +395,18 @@ func runSentinelInvestigationForCaseWithProgress(parent context.Context, schema,
 				native.addResult(index, call.Name, resp, ok)
 				continue
 			}
+			if call.Name == sentinelProposeNetworkIntentTool {
+				if native == nil || !native.allowProposal {
+					reportFailure(index, call.Name, "REJECTED", fmt.Errorf("network intent tool is not enabled for this investigation"))
+					continue
+				}
+				draft, resp, ok := handleSentinelNetworkIntentToolCall(schema, compiled, call.Arguments)
+				if draft != nil {
+					result.Proposal = draft
+				}
+				native.addResult(index, call.Name, resp, ok)
+				continue
+			}
 			if call.Name == sentinelSaveOperatorNoteTool {
 				resp, ok := handleSentinelSaveNoteToolCall(schema, compiled, call.Arguments)
 				native.addResult(index, call.Name, resp, ok)
