@@ -276,6 +276,15 @@ func runSentinelInvestigationForCaseWithProgress(parent context.Context, schema,
 	native := newSentinelNativeConversation(reasoningClass, prompt.String(), langDirective, routedTools, allowProposal)
 	if native != nil {
 		native.contextBudget = contextBudget
+		if onProgress != nil {
+			deltaCount := 0
+			native.onDelta = func(string) {
+				deltaCount++
+				if deltaCount%20 == 1 {
+					onProgress("Generando respuesta...")
+				}
+			}
+		}
 	}
 
 	for round := 0; round < sentinelMaxRounds && result.Rounds < sentinelMaxRounds; round++ {

@@ -806,7 +806,11 @@ func (r *SentinelToolRegistry) Execute(parent context.Context, call SentinelTool
 
 	ctx, cancel := context.WithTimeout(parent, time.Duration(tool.descriptor.TimeoutMillis)*time.Millisecond)
 	defer cancel()
-	return tool.handler(ctx, sentinelToolInvocation{Schema: schema, Args: args, Limit: limit})
+	cacheKey := sentinelToolCacheKey(schema, call.Name, args)
+	ttl := sentinelToolCacheTTL(call.Name)
+	return sentinelExecuteCached(cacheKey, ttl, func() (interface{}, error) {
+		return tool.handler(ctx, sentinelToolInvocation{Schema: schema, Args: args, Limit: limit})
+	})
 }
 
 func executeSentinelTool(call SentinelToolCall) (interface{}, error) {

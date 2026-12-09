@@ -134,6 +134,43 @@ func TestRequestAICompletionRetriesTransient503Once(t *testing.T) {
 	}
 }
 
+func TestRequestAICompletionStreamingAccumulatesToolCalls(t *testing.T) {
+	t.Setenv("SENTINEL_OFFGRID", "false")
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		chunks := []string{
+			`data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"Qwen4-35B-A3B","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":null}]}` + "\n\n",
+			`data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"Qwen4-35B-A3B","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"id":"call_1","type":"function","function":{"name":"ping_host","arguments":"{\"target\":"}}]},"finish_reason":null}]}` + "\n\n",
+			`data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"Qwen4-35B-A3B","choices":[{"index":0,"delta":{"tool_calls":[{"index":0,"function":{"arguments":"\"1.1.1.1\"}"}}]},"finish_reason":null}]}` + "\n\n",
+			`data: {"id":"c1","object":"chat.completion.chunk","created":1,"model":"Qwen4-35B-A3B","choices":[{"index":0,"delta":{},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}` + "\n\n",
+			"data: [DONE]\n\n",
+		}
+		for _, c := range chunks {
+			_, _ = w.Write([]byte(c))
+		}
+	}))
+	defer server.Close()
+
+	var deltas []string
+	reply, err := requestAICompletionStreaming(context.Background(), server.URL+"/v1", "", map[string]any{
+		"model":    "Qwen4-35B-A3B",
+		"messages": []aiChatMessage{{Role: "user", Content: "ping"}},
+	}, func(d string) { deltas = append(deltas, d) })
+	if err != nil {
+		t.Fatalf("streaming request failed: %v", err)
+	}
+	if len(reply.Choices) != 1 || len(reply.Choices[0].Message.ToolCalls) != 1 {
+		t.Fatalf("unexpected streamed reply: %+v", reply)
+	}
+	tc := reply.Choices[0].Message.ToolCalls[0]
+	if tc.ID != "call_1" || tc.Function.Name != "ping_host" || tc.Function.Arguments != `{"target":"1.1.1.1"}` {
+		t.Fatalf("unexpected accumulated tool call: %+v", tc)
+	}
+	if reply.Usage.TotalTokens != 15 {
+		t.Fatalf("usage = %+v, want total 15", reply.Usage)
+	}
+}
+
 func TestRequestAICompletionOffgridRejectsPublicIP(t *testing.T) {
 	t.Setenv("SENTINEL_OFFGRID", "true")
 	_, err := requestAICompletion(context.Background(), "https://1.1.1.1/v1", "k", map[string]any{

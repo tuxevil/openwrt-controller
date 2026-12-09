@@ -239,11 +239,11 @@ func sentinelJSONContentTypeMiddleware(req *http.Request, next option.Middleware
 	return resp, nil
 }
 
-func requestAICompletion(ctx context.Context, baseURL, apiKey string, payload map[string]interface{}) (aiCompletion, error) {
+func prepareAICompletionRequest(baseURL, apiKey string, payload map[string]interface{}) (openai.ChatCompletionNewParams, []option.RequestOption, error) {
 	httpClient := &http.Client{Timeout: 300 * time.Second}
 	if sentinelBoolEnv(os.Getenv, "SENTINEL_OFFGRID", false) {
 		if !sentinelOffgridEndpoint(baseURL) {
-			return aiCompletion{}, fmt.Errorf("off-grid AI requires an HTTP(S) local endpoint")
+			return openai.ChatCompletionNewParams{}, nil, fmt.Errorf("off-grid AI requires an HTTP(S) local endpoint")
 		}
 		httpClient = offgridAIClient
 	}
@@ -251,7 +251,7 @@ func requestAICompletion(ctx context.Context, baseURL, apiKey string, payload ma
 	model, _ := payload["model"].(string)
 	messages, err := toOpenAIChatMessages(payload["messages"])
 	if err != nil {
-		return aiCompletion{}, err
+		return openai.ChatCompletionNewParams{}, nil, err
 	}
 
 	params := openai.ChatCompletionNewParams{
@@ -295,7 +295,14 @@ func requestAICompletion(ctx context.Context, baseURL, apiKey string, payload ma
 	if caching, explicit := payload["caching"]; explicit {
 		opts = append(opts, option.WithJSONSet("caching", caching))
 	}
+	return params, opts, nil
+}
 
+func requestAICompletion(ctx context.Context, baseURL, apiKey string, payload map[string]interface{}) (aiCompletion, error) {
+	params, opts, err := prepareAICompletionRequest(baseURL, apiKey, payload)
+	if err != nil {
+		return aiCompletion{}, err
+	}
 	client := openai.NewClient(opts...)
 	resp, err := client.Chat.Completions.New(ctx, params)
 	if err != nil {
@@ -342,6 +349,98 @@ func requestAICompletion(ctx context.Context, baseURL, apiKey string, payload ma
 			FinishReason: choice.FinishReason,
 		})
 	}
+	return result, nil
+}
+
+func requestAICompletionStreaming(ctx context.Context, baseURL, apiKey string, payload map[string]interface{}, onDelta func(string)) (aiCompletion, error) {
+	params, opts, err := prepareAICompletionRequest(baseURL, apiKey, payload)
+	if err != nil {
+		return aiCompletion{}, err
+	}
+	opts = append(opts, option.WithJSONSet("stream_options", map[string]any{"include_usage": true}))
+	client := openai.NewClient(opts...)
+	stream := client.Chat.Completions.NewStreaming(ctx, params)
+	defer stream.Close()
+
+	var content strings.Builder
+	var reasoning strings.Builder
+	finishReason := ""
+	model := ""
+	var usage struct {
+		PromptTokens     int `json:"prompt_tokens"`
+		CompletionTokens int `json:"completion_tokens"`
+		TotalTokens      int `json:"total_tokens"`
+	}
+	toolByIndex := map[int64]*aiToolCall{}
+	toolOrder := []int64{}
+	sawChunk := false
+
+	for stream.Next() {
+		sawChunk = true
+		chunk := stream.Current()
+		model = chunk.Model
+		if chunk.Usage.TotalTokens > 0 || chunk.Usage.PromptTokens > 0 {
+			usage.PromptTokens = int(chunk.Usage.PromptTokens)
+			usage.CompletionTokens = int(chunk.Usage.CompletionTokens)
+			usage.TotalTokens = int(chunk.Usage.TotalTokens)
+		}
+		for _, choice := range chunk.Choices {
+			if choice.FinishReason != "" {
+				finishReason = choice.FinishReason
+			}
+			delta := choice.Delta
+			if delta.Content != "" {
+				content.WriteString(delta.Content)
+				if onDelta != nil {
+					onDelta(delta.Content)
+				}
+			}
+			for _, key := range []string{"reasoning_content", "reasoning"} {
+				if rawField, ok := delta.JSON.ExtraFields[key]; ok && rawField.Raw() != "" {
+					var r string
+					if json.Unmarshal([]byte(rawField.Raw()), &r) == nil {
+						reasoning.WriteString(r)
+					}
+				}
+			}
+			for _, tc := range delta.ToolCalls {
+				entry, exists := toolByIndex[tc.Index]
+				if !exists {
+					entry = &aiToolCall{Type: "function"}
+					toolByIndex[tc.Index] = entry
+					toolOrder = append(toolOrder, tc.Index)
+				}
+				if tc.ID != "" {
+					entry.ID = tc.ID
+				}
+				if tc.Type != "" {
+					entry.Type = tc.Type
+				}
+				if tc.Function.Name != "" {
+					entry.Function.Name = tc.Function.Name
+				}
+				entry.Function.Arguments += tc.Function.Arguments
+			}
+		}
+	}
+	if err := stream.Err(); err != nil {
+		return aiCompletion{Model: model}, fmt.Errorf("AI engine streaming failed: %w", err)
+	}
+	if !sawChunk {
+		return aiCompletion{Model: model}, fmt.Errorf("AI engine streaming returned no chunks")
+	}
+	msg := aiChatMessage{Role: "assistant", Content: content.String(), ReasoningContent: reasoning.String()}
+	for _, idx := range toolOrder {
+		msg.ToolCalls = append(msg.ToolCalls, *toolByIndex[idx])
+	}
+	result := aiCompletion{Model: model}
+	result.Usage.PromptTokens = usage.PromptTokens
+	result.Usage.CompletionTokens = usage.CompletionTokens
+	result.Usage.TotalTokens = usage.TotalTokens
+	result.Choices = append(result.Choices, struct {
+		Message      aiChatMessage `json:"message"`
+		FinishReason string        `json:"finish_reason"`
+	}{Message: msg, FinishReason: finishReason})
 	return result, nil
 }
 

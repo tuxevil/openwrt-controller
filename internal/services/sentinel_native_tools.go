@@ -52,6 +52,7 @@ type sentinelNativeConversation struct {
 	requireToolOnce bool
 	allowProposal   bool
 	contextBudget   int
+	onDelta         func(string)
 }
 
 func newSentinelNativeConversation(class SentinelReasoningClass, prompt, langDirective string, routedTools []string, allowProposal bool) *sentinelNativeConversation {
@@ -347,8 +348,8 @@ func sentinelProposeNetworkIntentSpec() map[string]any {
 						"additionalProperties": map[string]any{"type": "string"},
 						"description":          "Intent parameters as strings (section, channel, txpower, value, hostname)",
 					},
-					"expected_metric":   map[string]any{"type": "string", "description": "Optional expected metric name", "maxLength": 128},
-					"expected_direction": map[string]any{"type": "string", "description": "Optional: decrease, increase, or stable", "maxLength": 32},
+					"expected_metric":         map[string]any{"type": "string", "description": "Optional expected metric name", "maxLength": 128},
+					"expected_direction":      map[string]any{"type": "string", "description": "Optional: decrease, increase, or stable", "maxLength": 32},
 					"expected_window_minutes": map[string]any{"type": "integer", "description": "Verification window in minutes"},
 				},
 			},
@@ -488,7 +489,17 @@ func (c *sentinelNativeConversation) next(ctx context.Context, remaining int) (s
 	for {
 		start := time.Now()
 		c.requests++
-		reply, err := requestAICompletion(ctx, c.route.BaseURL, c.route.APIKey, payload)
+		var reply aiCompletion
+		var err error
+		if c.onDelta != nil {
+			reply, err = requestAICompletionStreaming(ctx, c.route.BaseURL, c.route.APIKey, payload, c.onDelta)
+			if err != nil {
+				// Fall back to the proven non-streaming transport once.
+				reply, err = requestAICompletion(ctx, c.route.BaseURL, c.route.APIKey, payload)
+			}
+		} else {
+			reply, err = requestAICompletion(ctx, c.route.BaseURL, c.route.APIKey, payload)
+		}
 		if err != nil {
 			return sentinelAssistantTurn{}, c.route.Model, tokens, fmt.Errorf("native model request failed: %w", err)
 		}
