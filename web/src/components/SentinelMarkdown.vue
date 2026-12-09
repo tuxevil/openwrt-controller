@@ -64,8 +64,10 @@ const renderedHtml = computed(() => renderSentinelMarkdown(props.text))
 
 .sentinel-markdown :deep(ul),
 .sentinel-markdown :deep(ol) {
-  margin: 0.55em 0;
-  padding-left: 1.5em;
+  /* Outside markers are painted beyond the list border box in Chrome; shifting
+     the whole list with margin-left keeps markers inside the overflow container. */
+  margin: 0.55em 0 0.55em 1.5em;
+  padding-left: 0.25em;
 }
 
 .sentinel-markdown :deep(ul) {
