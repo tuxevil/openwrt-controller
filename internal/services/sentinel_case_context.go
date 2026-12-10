@@ -917,6 +917,10 @@ func executeSentinelCaseRun(ctx context.Context, schema, runID string) (Sentinel
 	// Context Compiler never classifies it as authoritative state.
 	// #nosec G201 -- safeSchema is validated by sentinelSchema; values are parameterized.
 	_, _ = database.DB.Exec(fmt.Sprintf("UPDATE %s.sentinel_cases SET status = 'OPEN', summary = $1, updated_at = CURRENT_TIMESTAMP WHERE id = $2", safeSchema), result.Answer, caseID)
+	// Proactive follow-through: attached HIGH+ cases that end with
+	// only a diagnosis get one bounded solution-oriented second pass.
+	// Routine INFO operator-chat cases stay single-run by design.
+	maybeQueueSentinelSolutionFollowThrough(schema, item, result, proposal != nil, runID)
 	return result, proposal, caseID, nil
 }
 
@@ -1067,6 +1071,10 @@ func claimSentinelAutoInvestigationSlot(schema, caseID, cooldownKey string, now 
 }
 
 func InvestigateSentinelCaseContext(schema, caseID string) {
+	investigateSentinelCaseContextWithQuery(schema, caseID, "")
+}
+
+func investigateSentinelCaseContextWithQuery(schema, caseID string, customQuery string) {
 	if database.DB == nil {
 		return
 	}
@@ -1100,6 +1108,9 @@ func InvestigateSentinelCaseContext(schema, caseID string) {
 		return
 	}
 	query := "Investigate the current Sentinel Case using its scoped evidence and current OMEGA observations. Determine the current status, likely cause, and next safe step."
+	if strings.TrimSpace(customQuery) != "" {
+		query = customQuery
+	}
 	result, err := runSentinelInvestigationForCase(context.Background(), schema, caseID, nil, query, item.SiteID)
 	if err != nil {
 		// #nosec G201 -- safeSchema is validated by sentinelSchema; values are parameterized.
@@ -1135,23 +1146,36 @@ func InvestigateSentinelCaseContext(schema, caseID string) {
 	if err != nil {
 		logSentinelInvestigationError(caseID, err)
 	}
+	proposalCreated := false
 	if result.Proposal != nil && sentinelAutonomyMode(os.Getenv) != "observe" {
 		if created, err := CreateSentinelProposal(schema, "", caseID, "system", result.Proposal); err != nil {
 			logSentinelInvestigationError(caseID, err)
 		} else {
+			proposalCreated = true
 			maybeAutoApproveGuardedProposal(schema, &created)
 		}
 	}
+	// Proactive follow-through: a serious case that ends with only a
+	// diagnosis gets one bounded, solution-oriented second pass.
+	maybeQueueSentinelSolutionFollowThrough(schema, item, result, proposalCreated, investigationID)
 }
 
 func QueueAutoSentinelCaseInvestigation(schema, caseID, severity, cooldownKey string) bool {
+	return QueueAutoSentinelCaseInvestigationWithQuery(schema, caseID, severity, cooldownKey, "")
+}
+
+// QueueAutoSentinelCaseInvestigationWithQuery queues an automatic
+// investigation with a caller-provided operator query (used by the
+// solution follow-through so the run is solution-oriented from the
+// first round). An empty query keeps the default investigation ask.
+func QueueAutoSentinelCaseInvestigationWithQuery(schema, caseID, severity, cooldownKey, query string) bool {
 	if !ShouldAutoInvestigateSentinelCase(severity) {
 		return false
 	}
 	if !claimSentinelAutoInvestigationSlot(schema, caseID, cooldownKey, time.Now(), sentinelAutoInvestigateCooldown()) {
 		return false
 	}
-	go InvestigateSentinelCaseContext(schema, caseID)
+	go investigateSentinelCaseContextWithQuery(schema, caseID, query)
 	return true
 }
 

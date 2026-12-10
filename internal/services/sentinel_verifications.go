@@ -11,20 +11,20 @@ import (
 )
 
 type SentinelVerification struct {
-	ID              string          `json:"id"`
-	ProposalID      string          `json:"proposal_id"`
-	CaseID          string          `json:"case_id,omitempty"`
-	DeviceID        string          `json:"device_id"`
-	SiteID          string          `json:"site_id,omitempty"`
-	TargetGen       int64           `json:"target_generation"`
-	Baseline        json.RawMessage `json:"baseline,omitempty"`
-	Expected        json.RawMessage `json:"expected,omitempty"`
-	Status          string          `json:"status"`
-	Outcome         string          `json:"outcome,omitempty"`
-	Checks          json.RawMessage `json:"checks,omitempty"`
-	DueAt           time.Time       `json:"due_at"`
-	EvaluatedAt     *time.Time      `json:"evaluated_at,omitempty"`
-	CreatedAt       time.Time       `json:"created_at"`
+	ID          string          `json:"id"`
+	ProposalID  string          `json:"proposal_id"`
+	CaseID      string          `json:"case_id,omitempty"`
+	DeviceID    string          `json:"device_id"`
+	SiteID      string          `json:"site_id,omitempty"`
+	TargetGen   int64           `json:"target_generation"`
+	Baseline    json.RawMessage `json:"baseline,omitempty"`
+	Expected    json.RawMessage `json:"expected,omitempty"`
+	Status      string          `json:"status"`
+	Outcome     string          `json:"outcome,omitempty"`
+	Checks      json.RawMessage `json:"checks,omitempty"`
+	DueAt       time.Time       `json:"due_at"`
+	EvaluatedAt *time.Time      `json:"evaluated_at,omitempty"`
+	CreatedAt   time.Time       `json:"created_at"`
 }
 
 func sentinelVerificationOutcome(status string, openCrit int, observedGen, targetGen int64, queryErr error) string {
@@ -122,6 +122,13 @@ func processDueSentinelVerifications(parent context.Context, schema string) {
 			v.ID, outcome, outcome, checks)
 		log.Printf("[SENTINEL_VERIFIER] proposal=%s device=%s outcome=%s status=%s observed_gen=%d target_gen=%d open_crit=%d",
 			v.ProposalID, v.DeviceID, outcome, status, observedGen, v.TargetGen, openCrit)
+		if outcome == "REGRESSION" {
+			// Proactive follow-through: do not just report the
+			// regression — open a bounded follow-up case that must
+			// return with a correction/rollback draft.
+			v.Outcome = outcome
+			queueSentinelVerificationFollowThrough(schema, v, string(checks))
+		}
 		if outcome == "REGRESSION" && sentinelNotificationShouldNotify("REGRESSION", "post_change_verification") {
 			if _, _, nErr := QueueSentinelNotification(schema, SentinelNotificationInput{
 				Event:      "post_change_verification",
