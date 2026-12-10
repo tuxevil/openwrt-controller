@@ -64,7 +64,7 @@ func TestSentinelVerificationFollowThroughEligible(t *testing.T) {
 
 func TestSentinelFollowThroughQueriesDemandProposals(t *testing.T) {
 	q := sentinelSolutionFollowThroughQuery("mr8300 sin clientes", "El enlace está caído desde las 10:00.")
-	for _, want := range []string{"propose_config_change", "propose_operational_action", "propose_network_intent", "Come back with a solution"} {
+	for _, want := range []string{"proposal tool", "Come back with a solution"} {
 		if !strings.Contains(q, want) {
 			t.Fatalf("solution query missing %q: %s", want, q)
 		}
@@ -79,9 +79,14 @@ func TestSentinelFollowThroughQueriesDemandProposals(t *testing.T) {
 	}
 
 	vq := sentinelVerificationFollowThroughQuery("mr8300", "proposal-123", `{"device_status":"Offline"}`)
-	for _, want := range []string{"REGRESSION", "proposal-123", "mr8300", "rolls the change back", "propose_config_change"} {
+	for _, want := range []string{"REGRESSION", "proposal-123", "mr8300", "rolls the change back", "proposal tool"} {
 		if !strings.Contains(vq, want) {
 			t.Fatalf("verification query missing %q: %s", want, vq)
+		}
+	}
+	for _, toolName := range []string{"propose_config_change", "propose_operational_action", "propose_network_intent"} {
+		if strings.Contains(q, toolName) || strings.Contains(vq, toolName) {
+			t.Fatalf("follow-through queries must not enumerate tool identifiers in prose (priming risk): %s", toolName)
 		}
 	}
 	if !isSentinelExplicitProposalQuery(normalizeSentinelQuery(vq)) {

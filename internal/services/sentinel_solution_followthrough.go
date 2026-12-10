@@ -126,8 +126,7 @@ func sentinelSolutionFollowThroughQuery(originTitle, previousAnswer string) stri
 	return fmt.Sprintf(
 		"SOLUTION FOLLOW-THROUGH: the previous investigation of this case ended with a diagnosis but NO concrete proposal. "+
 			"Come back with a solution, not just a problem statement. Re-read the current evidence with read-only tools, "+
-			"identify the safest corrective action, and call the appropriate proposal tool right now "+
-			"(propose_config_change, propose_operational_action, or propose_network_intent) with a typed, approval-gated draft. "+
+			"identify the safest corrective action, and propose a typed, approval-gated draft by calling the appropriate native proposal tool from your catalog right now. "+
 			"Be concise and decisive: gather only the evidence needed to choose the safest action, then emit the proposal tool call; do not write a long report. "+
 			"If no safe action exists yet, state that explicitly, name the missing evidence, and give the exact next diagnostic step. "+
 			"Do NOT claim a draft was recorded unless you invoked a proposal tool. "+
@@ -141,8 +140,7 @@ func sentinelVerificationFollowThroughQuery(deviceID, proposalID, checks string)
 	return fmt.Sprintf(
 		"REGRESSION FOLLOW-THROUGH: after an approved change (proposal %s) on device %s, the post-change verification concluded REGRESSION. "+
 			"Verification checks: %s. Compare the current device state against the Case evidence and the verification baseline, "+
-			"then come back with a solution: call the appropriate proposal tool right now "+
-			"(propose_config_change, propose_operational_action, or propose_network_intent) with a typed, approval-gated draft that either "+
+			"then come back with a solution: propose a typed, approval-gated draft right now by calling the appropriate native proposal tool from your catalog, one that either "+
 			"corrects the regression or safely rolls the change back. Be concise and decisive: gather only the evidence needed to choose between correcting and rolling back, then emit the proposal tool call; do not write a long report. If no safe correction or rollback exists yet, state that explicitly, "+
 			"name the missing evidence, and give the exact next diagnostic step. Do NOT claim a draft was recorded unless you invoked a proposal tool.",
 		proposalID, deviceID, sentinelTruncateForFollowThrough(checks, 600),

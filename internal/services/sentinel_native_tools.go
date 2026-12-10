@@ -467,6 +467,10 @@ func sentinelContainsTextualToolCall(trimmed string) bool {
 }
 
 func (c *sentinelNativeConversation) next(ctx context.Context, remaining int) (sentinelAssistantTurn, string, int, error) {
+	// The format-retry budget is per turn, not per conversation: one
+	// early textual-format slip must not disable recovery for the
+	// rest of a long investigation.
+	c.retried = false
 	catalog := c.tools
 	if len(catalog) == 0 {
 		catalog = sentinelNativeCatalogForNames(nil, c.allowProposal)
