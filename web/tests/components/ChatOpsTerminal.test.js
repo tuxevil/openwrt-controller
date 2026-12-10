@@ -96,6 +96,42 @@ describe('ChatOpsTerminal', () => {
     wrapper.unmount()
   })
 
+  it('streams the answer progressively into the chat before completion', async () => {
+    vi.spyOn(api.client, 'post')
+      .mockResolvedValueOnce({ data: { id: 'conversation-stream' } })
+      .mockResolvedValueOnce({ status: 202, data: { id: 'run-stream-1' } })
+
+    const encoder = new TextEncoder()
+    const finalRun = {
+      id: 'run-stream-1',
+      status: 'COMPLETED',
+      answer: '# Reporte\n\n| Nodo | Estado |\n| --- | --- |\n| **mr8300** | Online |',
+      evidence: [],
+      proposal: null
+    }
+    const stream = new ReadableStream({
+      start(controller) {
+        controller.enqueue(encoder.encode('data: {"type":"delta","text":"# Reporte"}\n\n'))
+        controller.enqueue(encoder.encode('data: {"type":"delta","text":"\\n\\n| Nodo | Estado |\\n| --- | --- |\\n| **mr8300** | Online |"}\n\n'))
+        controller.enqueue(encoder.encode(`data: ${JSON.stringify({ type: 'completed', status: 'COMPLETED', run: finalRun })}\n\n`))
+        controller.close()
+      }
+    })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true, status: 200, body: stream }))
+
+    const wrapper = mount(ChatOpsTerminal, { props: { modelValue: true } })
+    await wrapper.get('input').setValue('dame un reporte')
+    await wrapper.get('form').trigger('submit')
+    await flushPromises()
+
+    expect(wrapper.find('.sentinel-markdown h1').exists()).toBe(true)
+    expect(wrapper.find('.sentinel-markdown table').exists()).toBe(true)
+    expect(wrapper.text()).toContain('mr8300')
+
+    vi.unstubAllGlobals()
+    wrapper.unmount()
+  })
+
   it('starts a fresh conversation and clears localStorage when clicking + NEW CHAT', async () => {
     localStorage.setItem('sentinel_conversation_id', 'old-conv-1')
     vi.spyOn(api.client, 'get').mockResolvedValueOnce({

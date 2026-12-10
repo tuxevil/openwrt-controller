@@ -2,6 +2,7 @@
 import { computed, ref, watch, onMounted, onUnmounted, nextTick } from 'vue'
 import { useRoute } from 'vue-router'
 import api from '../services/api'
+import { streamSentinelRun } from '../services/sentinelStream.js'
 import SentinelMarkdown from './SentinelMarkdown.vue'
 
 const route = useRoute()
@@ -57,28 +58,27 @@ async function ensureConversation() {
   return conversationId.value
 }
 
-async function waitForSentinelRun(runId) {
-  for (let attempt = 0; attempt < 180; attempt += 1) {
-    const res = await api.client.get(`/sentinel/runs/${runId}`)
-    const run = res.data
-    if (run.progress) {
-      progressMessage.value = run.progress
-    }
-    if (run.status === 'COMPLETED') {
-      return {
-        data: {
-          answer: run.answer,
-          evidence: run.evidence,
-          proposal: run.proposal
-        }
+async function waitForSentinelRun(runId, placeholderIndex) {
+  let accumulated = ''
+  const run = await streamSentinelRun(runId, {
+    onDelta: (delta) => {
+      accumulated += delta
+      if (placeholderIndex != null && history.value[placeholderIndex]) {
+        history.value[placeholderIndex].text = accumulated
+        nextTick(() => scrollBottom())
       }
+    },
+    onProgress: (progress) => {
+      progressMessage.value = progress
     }
-    if (run.status === 'FAILED') {
-      throw new Error(run.error || 'Sentinel investigation failed')
+  })
+  return {
+    data: {
+      answer: run.answer,
+      evidence: run.evidence,
+      proposal: run.proposal
     }
-    await new Promise(resolve => setTimeout(resolve, 1000))
   }
-  throw new Error('Sentinel investigation timed out')
 }
 
 function close() {
@@ -154,12 +154,19 @@ async function executeCommand() {
     const payload = { query }
     if (activeSiteId.value) payload.site_id = activeSiteId.value
     let res = await api.client.post(`/sentinel/conversations/${id}/messages?async=true`, payload)
+    let placeholderIndex = null
     if (res.status === 202) {
-      res = await waitForSentinelRun(res.data.id)
+      placeholderIndex = history.value.length
+      history.value.push({ type: 'sentinel_summary', text: '' })
+      res = await waitForSentinelRun(res.data.id, placeholderIndex)
     }
     const { answer, evidence, proposal } = res.data
 
-    history.value.push({ type: 'sentinel_summary', text: answer })
+    if (placeholderIndex != null && history.value[placeholderIndex]) {
+      history.value[placeholderIndex].text = answer
+    } else {
+      history.value.push({ type: 'sentinel_summary', text: answer })
+    }
 
     if (evidence && evidence.length > 0) {
       history.value.push({ type: 'sentinel_data', data: evidence.map(item => ({

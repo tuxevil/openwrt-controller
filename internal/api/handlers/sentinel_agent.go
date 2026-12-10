@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
@@ -210,6 +211,100 @@ func GetSentinelRunHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeSentinelJSON(w, http.StatusOK, services.SentinelRunViewFor(run))
+}
+
+func StreamSentinelRunHandler(w http.ResponseWriter, r *http.Request) {
+	runID := r.PathValue("run_id")
+	if !parseSentinelID(w, runID) {
+		return
+	}
+	schema := sentinelSchemaFromRequest(r)
+	run, err := services.GetSentinelRun(schema, runID)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeSentinelError(w, http.StatusNotFound, "NOT_FOUND", "Sentinel run not found")
+		return
+	}
+	if err != nil {
+		writeSentinelError(w, http.StatusInternalServerError, "GET_FAILED", "could not load Sentinel run")
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		writeSentinelError(w, http.StatusInternalServerError, "STREAM_UNSUPPORTED", "response streaming is not supported")
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("Connection", "keep-alive")
+	w.Header().Set("X-Accel-Buffering", "no")
+
+	send := func(event services.SentinelRunStreamEvent) bool {
+		payload, mErr := json.Marshal(event)
+		if mErr != nil {
+			return false
+		}
+		if _, wErr := fmt.Fprintf(w, "data: %s\n\n", payload); wErr != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
+	sendTerminal := func(current services.SentinelRun) bool {
+		view := services.SentinelRunViewFor(current)
+		evType := "completed"
+		if current.Status == "FAILED" {
+			evType = "failed"
+		}
+		return send(services.SentinelRunStreamEvent{Type: evType, Status: current.Status, Run: &view})
+	}
+	if run.Status == "COMPLETED" || run.Status == "FAILED" {
+		sendTerminal(run)
+		return
+	}
+
+	events, unsubscribe := services.SubscribeSentinelRun(runID)
+	defer unsubscribe()
+
+	lastProgress := services.SentinelRunViewFor(run).Progress
+	if lastProgress != "" {
+		if !send(services.SentinelRunStreamEvent{Type: "progress", Progress: lastProgress, Status: run.Status}) {
+			return
+		}
+	}
+	ticker := time.NewTicker(2 * time.Second)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-r.Context().Done():
+			return
+		case event, open := <-events:
+			if !open {
+				return
+			}
+			if event.Type == "progress" {
+				lastProgress = event.Progress
+			}
+			if !send(event) {
+				return
+			}
+		case <-ticker.C:
+			current, gErr := services.GetSentinelRun(schema, runID)
+			if gErr != nil {
+				continue
+			}
+			if current.Status == "COMPLETED" || current.Status == "FAILED" {
+				sendTerminal(current)
+				return
+			}
+			view := services.SentinelRunViewFor(current)
+			if view.Progress != "" && view.Progress != lastProgress {
+				lastProgress = view.Progress
+				if !send(services.SentinelRunStreamEvent{Type: "progress", Progress: view.Progress, Status: current.Status}) {
+					return
+				}
+			}
+		}
+	}
 }
 
 func ListSentinelCasesHandler(w http.ResponseWriter, r *http.Request) {

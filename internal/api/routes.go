@@ -70,6 +70,7 @@ func SetupRoutes() *http.ServeMux {
 	mux.HandleFunc("GET /api/sentinel/conversations/{conversation_id}", middleware.WithAuth(handlers.GetSentinelConversationHandler))
 	mux.HandleFunc("POST /api/sentinel/conversations/{conversation_id}/messages", middleware.WithAuth(handlers.PostSentinelMessageHandler))
 	mux.HandleFunc("GET /api/sentinel/runs/{run_id}", middleware.WithAuth(handlers.GetSentinelRunHandler))
+	mux.HandleFunc("GET /api/sentinel/runs/{run_id}/stream", middleware.WithAuth(handlers.StreamSentinelRunHandler))
 	mux.HandleFunc("GET /api/sentinel/health-report", middleware.WithAuth(handlers.GetSentinelHealthReportHandler))
 	mux.HandleFunc("GET /api/sentinel/daily-report", middleware.WithAuth(handlers.GetSentinelDailyReportHandler))
 	mux.HandleFunc("GET /api/sentinel/cases", middleware.WithAuth(handlers.ListSentinelCasesHandler))

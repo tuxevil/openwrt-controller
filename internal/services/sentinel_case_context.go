@@ -855,9 +855,12 @@ func executeSentinelCaseRun(ctx context.Context, schema, runID string) (Sentinel
 	}
 	history = trimCurrentSentinelQuery(history, query)
 	setSentinelRunProgress(runID, "Compilando contexto...")
+	PublishSentinelRunEvent(runID, SentinelRunStreamEvent{Type: "progress", Progress: "Compilando contexto..."})
 	defer setSentinelRunProgress(runID, "")
-	result, investigationErr := runSentinelInvestigationForCaseWithProgress(ctx, schema, caseID, history, query, siteID, func(stage string) {
-		setSentinelRunProgress(runID, stage)
+	result, investigationErr := runSentinelInvestigationForCaseWithCallbacks(ctx, schema, caseID, history, query, siteID, func(stage string) {
+		PublishSentinelRunProgress(runID, stage)
+	}, func(delta string) {
+		PublishSentinelRunDelta(runID, delta)
 	})
 	refs, err := PersistSentinelCaseEvidence(schema, caseID, runID, "operator_chat", result.Evidence)
 	runEvidence := sentinelJSONData(map[string]interface{}{

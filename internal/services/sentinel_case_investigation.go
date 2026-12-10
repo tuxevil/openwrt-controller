@@ -212,6 +212,10 @@ func runSentinelInvestigationForCase(parent context.Context, schema, caseID stri
 }
 
 func runSentinelInvestigationForCaseWithProgress(parent context.Context, schema, caseID string, history []SentinelStoredMessage, query, siteID string, onProgress func(string)) (result SentinelInvestigationResult, runErr error) {
+	return runSentinelInvestigationForCaseWithCallbacks(parent, schema, caseID, history, query, siteID, onProgress, nil)
+}
+
+func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema, caseID string, history []SentinelStoredMessage, query, siteID string, onProgress func(string), onDelta func(string)) (result SentinelInvestigationResult, runErr error) {
 	started := time.Now()
 	defer func() {
 		switch {
@@ -276,12 +280,17 @@ func runSentinelInvestigationForCaseWithProgress(parent context.Context, schema,
 	native := newSentinelNativeConversation(reasoningClass, prompt.String(), langDirective, routedTools, allowProposal)
 	if native != nil {
 		native.contextBudget = contextBudget
-		if onProgress != nil {
+		if onProgress != nil || onDelta != nil {
 			deltaCount := 0
-			native.onDelta = func(string) {
-				deltaCount++
-				if deltaCount%20 == 1 {
-					onProgress("Generando respuesta...")
+			native.onDelta = func(delta string) {
+				if onDelta != nil {
+					onDelta(delta)
+				}
+				if onProgress != nil {
+					deltaCount++
+					if deltaCount%20 == 1 {
+						onProgress("Generando respuesta...")
+					}
 				}
 			}
 		}

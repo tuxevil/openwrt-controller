@@ -56,7 +56,11 @@
       <button class="justify-self-start border border-neon-cyan bg-neon-cyan/15 text-neon-cyan hover:bg-neon-cyan hover:text-black px-4 py-2 text-xs font-bold uppercase tracking-widest clip-chamfer-sm transition-colors disabled:opacity-50"
         :disabled="busy || !query">Enviar</button>
     </form>
-    <p v-if="running" class="mt-3" role="status">Sentinel está investigando…</p>
+    <p v-if="running" class="mt-3" role="status">{{ runProgress || 'Sentinel está investigando…' }}</p>
+    <article v-if="running && streamingAnswer" class="mt-4 border-t border-slate-700 pt-3">
+      <h3 class="font-semibold">Sentinel</h3>
+      <SentinelMarkdown :text="streamingAnswer" class="mt-2" />
+    </article>
     <p v-if="error" class="mt-3 text-red-300" role="alert">{{ error }}</p>
     <article v-for="turn in turns" :key="turn.id" class="mt-4 border-t border-slate-700 pt-3">
       <h3 class="font-semibold">{{ turn.query }}</h3>
@@ -76,6 +80,7 @@
 <script setup>
 import { computed, onMounted, onUnmounted, ref } from 'vue';
 import api from '../services/api';
+import { streamSentinelRun } from '../services/sentinelStream.js';
 import SentinelMarkdown from './SentinelMarkdown.vue';
 
 const stopReasons = {
@@ -91,6 +96,7 @@ const query = ref('');
 const turns = ref([]);
 const running = ref(false);
 const runProgress = ref('');
+const streamingAnswer = ref('');
 const error = ref('');
 const lifetime = new AbortController();
 const requestOptions = { signal: lifetime.signal };
@@ -203,30 +209,22 @@ async function ask() {
     pendingSite = '';
     if (query.value === question) query.value = '';
 
-    for (let attempt = 0; attempt < 180; attempt++) {
-      await new Promise(resolve => {
-        finishDelay = resolve;
-        timer = setTimeout(resolve, 2000);
-      });
-      if (lifetime.signal.aborted) return;
-      const { data: run } = await api.client.get(`/sentinel/runs/${queued.id}`, requestOptions);
-      if (run.progress) runProgress.value = run.progress;
-      if (run.status === 'COMPLETED') {
-        turns.value.unshift({ ...run, query: question });
-        return;
-      }
-      if (run.status !== 'QUEUED' && run.status !== 'RUNNING') {
-        turns.value.unshift({ ...run, query: question });
-        error.value = `La investigación terminó con estado ${run.status}. Ejecución ${queued.id}.`;
-        return;
-      }
-    }
-    error.value = `La ejecución ${queued.id} sigue pendiente en el controlador.`;
+    const run = await streamSentinelRun(queued.id, {
+      onDelta: (delta) => {
+        streamingAnswer.value += delta;
+      },
+      onProgress: (progress) => {
+        runProgress.value = progress;
+      },
+      signal: lifetime.signal
+    });
+    turns.value.unshift({ ...run, query: question });
   } catch {
     if (!lifetime.signal.aborted) error.value = 'No se pudo completar la consulta a Sentinel.';
   } finally {
     running.value = false;
     runProgress.value = '';
+    streamingAnswer.value = '';
   }
 }
 </script>
