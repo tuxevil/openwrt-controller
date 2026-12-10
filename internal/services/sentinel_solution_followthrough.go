@@ -4,7 +4,9 @@ import (
 	"fmt"
 	"log"
 	"os"
+	"strconv"
 	"strings"
+	"time"
 
 	"openwrt-controller/internal/database"
 )
@@ -31,6 +33,36 @@ const (
 	sentinelSolutionFollowThroughEnvKey  = "SENTINEL_SOLUTION_FOLLOWTHROUGH"
 	sentinelSolutionFollowThroughMinRank = 3 // HIGH
 )
+
+// sentinelInvestigationTimeoutForSource gives background
+// follow-through investigations a larger budget than interactive
+// chat runs: they are not blocking an operator, and burning the
+// interactive 300s cap mid-proposal (observed live: 3 rounds, ~49k
+// tokens, deadline exceeded) would silently defeat the follow-up.
+// Configurable via SENTINEL_FOLLOWTHROUGH_TIMEOUT_SECONDS
+// (default 600, clamped to [base, 900s]).
+func sentinelInvestigationTimeoutForSource(getenv func(string) string, source string) time.Duration {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	base := sentinelInvestigationTimeout(getenv)
+	if !sentinelIsFollowThroughSource(source) {
+		return base
+	}
+	d := 600 * time.Second
+	if raw := strings.TrimSpace(getenv("SENTINEL_FOLLOWTHROUGH_TIMEOUT_SECONDS")); raw != "" {
+		if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+			d = time.Duration(secs) * time.Second
+		}
+	}
+	if d < base {
+		return base
+	}
+	if d > sentinelMaxInvestigationTimeout {
+		return sentinelMaxInvestigationTimeout
+	}
+	return d
+}
 
 func sentinelSolutionFollowThroughEnabled(getenv func(string) string) bool {
 	if getenv == nil {
@@ -96,6 +128,7 @@ func sentinelSolutionFollowThroughQuery(originTitle, previousAnswer string) stri
 			"Come back with a solution, not just a problem statement. Re-read the current evidence with read-only tools, "+
 			"identify the safest corrective action, and call the appropriate proposal tool right now "+
 			"(propose_config_change, propose_operational_action, or propose_network_intent) with a typed, approval-gated draft. "+
+			"Be concise and decisive: gather only the evidence needed to choose the safest action, then emit the proposal tool call; do not write a long report. "+
 			"If no safe action exists yet, state that explicitly, name the missing evidence, and give the exact next diagnostic step. "+
 			"Do NOT claim a draft was recorded unless you invoked a proposal tool. "+
 			"Case title: %s. Previous conclusion: %s",
@@ -110,7 +143,7 @@ func sentinelVerificationFollowThroughQuery(deviceID, proposalID, checks string)
 			"Verification checks: %s. Compare the current device state against the Case evidence and the verification baseline, "+
 			"then come back with a solution: call the appropriate proposal tool right now "+
 			"(propose_config_change, propose_operational_action, or propose_network_intent) with a typed, approval-gated draft that either "+
-			"corrects the regression or safely rolls the change back. If no safe correction or rollback exists yet, state that explicitly, "+
+			"corrects the regression or safely rolls the change back. Be concise and decisive: gather only the evidence needed to choose between correcting and rolling back, then emit the proposal tool call; do not write a long report. If no safe correction or rollback exists yet, state that explicitly, "+
 			"name the missing evidence, and give the exact next diagnostic step. Do NOT claim a draft was recorded unless you invoked a proposal tool.",
 		proposalID, deviceID, sentinelTruncateForFollowThrough(checks, 600),
 	)

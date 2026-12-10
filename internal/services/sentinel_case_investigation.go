@@ -232,14 +232,14 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 			"stop_reason", result.StopReason, "rounds", result.Rounds, "tool_calls", result.ToolCalls,
 			"tokens", result.TokensUsed, "duration_ms", time.Since(started).Milliseconds())
 	}()
-	ctx, cancel := context.WithTimeout(parent, sentinelInvestigationTimeout(os.Getenv))
-	defer cancel()
-	toolBudget := NewSentinelToolBudget()
-
 	caseItem, err := GetSentinelCase(schema, caseID)
 	if err != nil {
 		return result, err
 	}
+	ctx, cancel := context.WithTimeout(parent, sentinelInvestigationTimeoutForSource(os.Getenv, caseItem.Source))
+	defer cancel()
+	toolBudget := NewSentinelToolBudget()
+
 	reasoningClass := ClassifySentinelReasoning(caseItem, query)
 
 	compiled, prefetched, err := CompileSentinelCaseContext(ctx, schema, caseID, history, query, toolBudget)

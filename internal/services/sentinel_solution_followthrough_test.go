@@ -3,6 +3,7 @@ package services
 import (
 	"strings"
 	"testing"
+	"time"
 )
 
 func envFromMap(m map[string]string) func(string) string {
@@ -85,6 +86,24 @@ func TestSentinelFollowThroughQueriesDemandProposals(t *testing.T) {
 	}
 	if !isSentinelExplicitProposalQuery(normalizeSentinelQuery(vq)) {
 		t.Fatal("verification query should trigger the proposal nudge")
+	}
+}
+
+func TestSentinelInvestigationTimeoutForSource(t *testing.T) {
+	base := envFromMap(map[string]string{"SENTINEL_INVESTIGATION_TIMEOUT_SECONDS": "300"})
+	if got := sentinelInvestigationTimeoutForSource(base, "incident"); got != 300*time.Second {
+		t.Fatalf("regular source = %v, want 300s", got)
+	}
+	if got := sentinelInvestigationTimeoutForSource(base, sentinelSolutionFollowThroughSource); got != 600*time.Second {
+		t.Fatalf("follow-through source = %v, want 600s default", got)
+	}
+	custom := envFromMap(map[string]string{"SENTINEL_INVESTIGATION_TIMEOUT_SECONDS": "300", "SENTINEL_FOLLOWTHROUGH_TIMEOUT_SECONDS": "120"})
+	if got := sentinelInvestigationTimeoutForSource(custom, sentinelVerificationFollowThroughSrc); got != 300*time.Second {
+		t.Fatalf("follow-through below base must clamp to base 300s, got %v", got)
+	}
+	huge := envFromMap(map[string]string{"SENTINEL_FOLLOWTHROUGH_TIMEOUT_SECONDS": "99999"})
+	if got := sentinelInvestigationTimeoutForSource(huge, sentinelSolutionFollowThroughSource); got != 900*time.Second {
+		t.Fatalf("follow-through must clamp to 900s max, got %v", got)
 	}
 }
 
