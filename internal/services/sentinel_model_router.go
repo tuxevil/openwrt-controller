@@ -222,6 +222,13 @@ func completeSentinelTextReasoning(ctx context.Context, class SentinelReasoningC
 // local classes. Curation/frontier are controller-owned optional workloads and
 // are never selected because user/network text asked for them.
 func ClassifySentinelReasoning(item SentinelCase, query string) SentinelReasoningClass {
+	// Follow-through cases are a narrow job — choose the safest
+	// corrective action from evidence already gathered — not an
+	// open-ended RCA. Routing them through Deep RCA (65k context)
+	// made second passes blow the time budget in live probes.
+	if sentinelIsFollowThroughSource(item.Source) {
+		return SentinelReasoningRoutine
+	}
 	severity := strings.ToUpper(strings.TrimSpace(item.Severity))
 	if severity == "HIGH" || severity == "CRITICAL" {
 		return SentinelReasoningDeepRCA

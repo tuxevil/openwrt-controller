@@ -116,6 +116,20 @@ func TestCriticalCaseUsesDeepRCA(t *testing.T) {
 	}
 }
 
+func TestFollowThroughCasesUseRoutineClass(t *testing.T) {
+	for _, source := range []string{sentinelSolutionFollowThroughSource, sentinelVerificationFollowThroughSrc} {
+		item := SentinelCase{Severity: "HIGH", Source: source}
+		if got := ClassifySentinelReasoning(item, "regresion rollback propose"); got != SentinelReasoningRoutine {
+			t.Fatalf("source %s: class = %s, want %s (narrow follow-through job, not open RCA)", source, got, SentinelReasoningRoutine)
+		}
+	}
+	// Non-follow-through HIGH cases keep Deep RCA.
+	item := SentinelCase{Severity: "HIGH", Source: "incident"}
+	if got := ClassifySentinelReasoning(item, "summarize"); got != SentinelReasoningDeepRCA {
+		t.Fatalf("incident HIGH class = %s, want %s", got, SentinelReasoningDeepRCA)
+	}
+}
+
 func TestDeepRouteFallsBackOnlyToRoutine(t *testing.T) {
 	got := sentinelReasoningRouteChain(SentinelReasoningDeepRCA)
 	if len(got) != 2 || got[0] != SentinelReasoningDeepRCA || got[1] != SentinelReasoningRoutine {
