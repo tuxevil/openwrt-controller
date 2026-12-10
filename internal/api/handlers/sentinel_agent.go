@@ -213,12 +213,34 @@ func GetSentinelRunHandler(w http.ResponseWriter, r *http.Request) {
 	writeSentinelJSON(w, http.StatusOK, services.SentinelRunViewFor(run))
 }
 
+// sentinelResponseFlusher finds an http.Flusher reachable from w,
+// unwrapping middleware wrappers via Unwrap() (Go 1.20+
+// http.ResponseController convention) when the outermost writer
+// does not itself implement http.Flusher.
+func sentinelResponseFlusher(w http.ResponseWriter) http.Flusher {
+	for w != nil {
+		if f, ok := w.(http.Flusher); ok {
+			return f
+		}
+		unwrapper, ok := w.(interface{ Unwrap() http.ResponseWriter })
+		if !ok {
+			return nil
+		}
+		w = unwrapper.Unwrap()
+	}
+	return nil
+}
+
 func StreamSentinelRunHandler(w http.ResponseWriter, r *http.Request) {
 	runID := r.PathValue("run_id")
 	if !parseSentinelID(w, runID) {
 		return
 	}
 	schema := sentinelSchemaFromRequest(r)
+	// Subscribe before loading the run so deltas published between
+	// the DB fetch and the subscription are buffered, not lost.
+	events, unsubscribe := services.SubscribeSentinelRun(runID)
+	defer unsubscribe()
 	run, err := services.GetSentinelRun(schema, runID)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeSentinelError(w, http.StatusNotFound, "NOT_FOUND", "Sentinel run not found")
@@ -228,8 +250,8 @@ func StreamSentinelRunHandler(w http.ResponseWriter, r *http.Request) {
 		writeSentinelError(w, http.StatusInternalServerError, "GET_FAILED", "could not load Sentinel run")
 		return
 	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
+	flusher := sentinelResponseFlusher(w)
+	if flusher == nil {
 		writeSentinelError(w, http.StatusInternalServerError, "STREAM_UNSUPPORTED", "response streaming is not supported")
 		return
 	}
@@ -261,9 +283,6 @@ func StreamSentinelRunHandler(w http.ResponseWriter, r *http.Request) {
 		sendTerminal(run)
 		return
 	}
-
-	events, unsubscribe := services.SubscribeSentinelRun(runID)
-	defer unsubscribe()
 
 	lastProgress := services.SentinelRunViewFor(run).Progress
 	if lastProgress != "" {

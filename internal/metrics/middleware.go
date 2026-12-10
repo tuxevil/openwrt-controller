@@ -51,6 +51,27 @@ func (r *responseRecorder) Write(b []byte) (int, error) {
 	return r.ResponseWriter.Write(b)
 }
 
+// Flush implements http.Flusher so streaming handlers (SSE) behind
+// this middleware can push events incrementally. Without it the
+// embedded ResponseWriter's Flush is hidden by the wrapper and
+// handlers see a non-Flusher writer.
+func (r *responseRecorder) Flush() {
+	if !r.wroteHeader {
+		r.status = http.StatusOK
+		r.wroteHeader = true
+	}
+	if f, ok := r.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
+// Unwrap returns the underlying ResponseWriter so
+// http.NewResponseController can reach optional interfaces
+// (Flusher, Hijacker, ...) through this wrapper.
+func (r *responseRecorder) Unwrap() http.ResponseWriter {
+	return r.ResponseWriter
+}
+
 // Middleware returns an http.Middleware-style function that records
 // request count and duration for the wrapped handler. routeLabel is a
 // function that maps the current request to a low-cardinality route
@@ -67,7 +88,7 @@ func (r *Registry) Middleware(routeLabel func(*http.Request) string) func(http.H
 
 			route := routeLabel(req)
 			status := strconv.Itoa(rec.status) // e.g. "200"
-			_ = status                            // not used as a label; we use class
+			_ = status                         // not used as a label; we use class
 			class := statusClass(rec.status)
 
 			r.HTTPRequestsTotal.WithLabelValues(req.Method, route, class).Inc()

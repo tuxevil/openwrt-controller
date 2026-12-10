@@ -10,7 +10,7 @@ import (
 
 func TestStatusClass(t *testing.T) {
 	cases := map[int]string{
-		100: "error",  // outside the defined ranges → "error"
+		100: "error", // outside the defined ranges → "error"
 		200: "2xx",
 		204: "2xx",
 		301: "3xx",
@@ -53,6 +53,43 @@ func TestMiddleware_Records(t *testing.T) {
 	}
 	if got := rr.Body.String(); !strings.Contains(got, "ok") {
 		t.Fatalf("expected body to contain %q, got %q", "ok", got)
+	}
+}
+
+func TestMiddleware_PreservesFlusherForStreaming(t *testing.T) {
+	reg := New()
+	mw := reg.Middleware(func(r *http.Request) string { return "/stream" })
+
+	var sawFlusher, sawUnwrap bool
+	h := mw(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, sawFlusher = w.(http.Flusher)
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		unwrapper, sawUnwrap2 := w.(interface{ Unwrap() http.ResponseWriter })
+		sawUnwrap = sawUnwrap2 && unwrapper.Unwrap() != nil
+		// http.NewResponseController must also be able to flush.
+		if err := http.NewResponseController(w).Flush(); err != nil {
+			t.Errorf("ResponseController.Flush through middleware: %v", err)
+		}
+		_, _ = io.WriteString(w, "data: tick\n\n")
+	}))
+
+	req := httptest.NewRequest(http.MethodGet, "/api/sentinel/runs/x/stream", nil)
+	rr := httptest.NewRecorder()
+	h.ServeHTTP(rr, req)
+
+	if !sawFlusher {
+		t.Fatal("wrapped writer does not implement http.Flusher; SSE handlers would 500")
+	}
+	if !sawUnwrap {
+		t.Fatal("wrapped writer does not expose Unwrap() http.ResponseWriter")
+	}
+	if !rr.Flushed {
+		t.Fatal("underlying recorder was not flushed")
+	}
+	if got := rr.Body.String(); !strings.Contains(got, "data: tick") {
+		t.Fatalf("expected streamed body, got %q", got)
 	}
 }
 
