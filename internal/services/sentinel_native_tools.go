@@ -7,7 +7,9 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"maps"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
@@ -25,7 +27,7 @@ const sentinelSaveOperatorNoteTool = "save_operator_note"
 type aiChatMessage struct {
 	Role             string       `json:"role"`
 	Content          string       `json:"content"`
-	ReasoningContent string       `json:"-"`
+	ReasoningContent string       `json:"reasoning_content,omitempty"`
 	ToolCalls        []aiToolCall `json:"tool_calls,omitempty"`
 	ToolCallID       string       `json:"tool_call_id,omitempty"`
 }
@@ -61,6 +63,30 @@ type sentinelNativeConversation struct {
 }
 
 func newSentinelNativeConversation(class SentinelReasoningClass, prompt, langDirective string, routedTools []string, allowProposal bool) *sentinelNativeConversation {
+	// routedTools is intentionally NOT used to subset the catalog:
+	// the tools slice is part of the immutable prompt-cache prefix
+	// (Layer 1) and must be identical across requests. The full
+	// catalog costs one cached prefill, then every turn hits it.
+	// langDirective is already embedded in prompt by the caller.
+	return newSentinelNativeConversationWithMessages(class, []aiChatMessage{{Role: "user", Content: prompt}}, allowProposal)
+}
+
+// newSentinelNativeConversationLayered builds a conversation with
+// the 3-layer prompt layout: system (Layer 1, fixed) is added by the
+// helper, then a static user block (Layer 2: per-case/site stable
+// data) and a volatile user block (Layer 3: live evidence, operator
+// question). Turns append after these blocks untouched, so the
+// rendered prefix stays stable for llama.cpp slot-cache reuse.
+func newSentinelNativeConversationLayered(class SentinelReasoningClass, staticBlock, volatileBlock string, allowProposal bool) *sentinelNativeConversation {
+	messages := make([]aiChatMessage, 0, 2)
+	if strings.TrimSpace(staticBlock) != "" {
+		messages = append(messages, aiChatMessage{Role: "user", Content: staticBlock})
+	}
+	messages = append(messages, aiChatMessage{Role: "user", Content: volatileBlock})
+	return newSentinelNativeConversationWithMessages(class, messages, allowProposal)
+}
+
+func newSentinelNativeConversationWithMessages(class SentinelReasoningClass, userMessages []aiChatMessage, allowProposal bool) *sentinelNativeConversation {
 	settings := database.GetPlatformSettings()
 	for _, candidate := range sentinelReasoningRouteChain(class) {
 		route, err := resolveSentinelModelRouteWithEnv(candidate, settings, os.Getenv)
@@ -73,13 +99,10 @@ func newSentinelNativeConversation(class SentinelReasoningClass, prompt, langDir
 		sysPrompt := sentinelNativeSystemPrompt(allowProposal)
 		return &sentinelNativeConversation{
 			route:         route,
-			tools:         sentinelNativeCatalogForNames(routedTools, allowProposal),
+			tools:         sentinelNativeCatalogForNames(nil, allowProposal),
 			callIDs:       make(map[string]bool),
 			allowProposal: allowProposal,
-			messages: []aiChatMessage{
-				{Role: "system", Content: sysPrompt},
-				{Role: "user", Content: prompt},
-			},
+			messages:      append([]aiChatMessage{{Role: "system", Content: sysPrompt}}, userMessages...),
 		}
 	}
 	return nil
@@ -221,7 +244,13 @@ func sentinelNativeCatalogForNames(allowed []string, includeProposal bool) []map
 			continue
 		}
 		properties := make(map[string]any, len(descriptor.InputSchema.Properties))
-		for name, property := range descriptor.InputSchema.Properties {
+		// Deterministic key order: the serialized tool schemas are
+		// part of the prompt-cache prefix and must be byte-identical
+		// across requests (Go maps already marshal sorted, but build
+		// in sorted order explicitly so any map-based consumer sees
+		// the same sequence).
+		for _, name := range slices.Sorted(maps.Keys(descriptor.InputSchema.Properties)) {
+			property := descriptor.InputSchema.Properties[name]
 			schema := map[string]any{"type": property.Type, "description": property.Description}
 			if property.MaxLength > 0 {
 				schema["maxLength"] = property.MaxLength
@@ -488,7 +517,7 @@ func (c *sentinelNativeConversation) next(ctx context.Context, remaining int) (s
 	if c.contextBudget > 0 {
 		compactSentinelNativeMessages(c.route, c.messages, catalog, c.contextBudget)
 	}
-	payload := map[string]any{"model": c.route.Model, "messages": c.messages, "tools": catalog}
+	payload := map[string]any{"model": c.route.Model, "messages": c.messages, "tools": catalog, "cache_prompt": true}
 	if c.route.EnableThinking != nil {
 		payload["enable_thinking"] = *c.route.EnableThinking
 		payload["caching"] = false
@@ -632,6 +661,12 @@ func logSentinelNativeTurn(route SentinelModelRoute, reply aiCompletion, duratio
 	if err != nil {
 		errReason = err.Error()
 	}
+	cacheHitRatio := 0.0
+	if reply.Usage.PromptTokens > 0 {
+		cacheHitRatio = float64(reply.Usage.CachedTokens) / float64(reply.Usage.PromptTokens)
+	}
 	slog.Info("Sentinel model turn", "route", route.Class, "model", route.Model, "mode", route.ToolMode,
-		"latency_ms", duration.Milliseconds(), "tokens", reply.Usage.TotalTokens, "input_tokens", reply.Usage.PromptTokens, "output_tokens", reply.Usage.CompletionTokens, "reasoning_chars", reasoningChars, "calls", calls, "protocol_error", err != nil, "protocol_error_reason", errReason)
+		"latency_ms", duration.Milliseconds(), "tokens", reply.Usage.TotalTokens, "input_tokens", reply.Usage.PromptTokens, "output_tokens", reply.Usage.CompletionTokens,
+		"cached_tokens", reply.Usage.CachedTokens, "cache_hit_ratio", cacheHitRatio,
+		"reasoning_chars", reasoningChars, "calls", calls, "protocol_error", err != nil, "protocol_error_reason", errReason)
 }

@@ -28,6 +28,9 @@ type aiCompletion struct {
 		PromptTokens     int `json:"prompt_tokens"`
 		CompletionTokens int `json:"completion_tokens"`
 		TotalTokens      int `json:"total_tokens"`
+		// CachedTokens is populated from prompt_tokens_details when
+		// the backend exposes it (llama.cpp slot cache accounting).
+		CachedTokens int `json:"-"`
 	} `json:"usage"`
 }
 
@@ -126,6 +129,14 @@ var offgridAIClient = &http.Client{
 }
 
 func completeAIEndpointContext(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, jsonMode bool, thinking *bool) (string, string, int, error) {
+	return completeAIEndpointContextWithCache(ctx, baseURL, model, apiKey, systemPrompt, userPrompt, jsonMode, thinking, true)
+}
+
+// completeAIEndpointContextWithCache is completeAIEndpointContext with
+// explicit llama.cpp prompt-cache participation. One-shot jobs
+// (curation, frontier escalation, isolated verifications) pass
+// cachePrompt=false so they do not evict long-lived prefixes.
+func completeAIEndpointContextWithCache(ctx context.Context, baseURL, model, apiKey, systemPrompt, userPrompt string, jsonMode bool, thinking *bool, cachePrompt bool) (string, string, int, error) {
 	baseURL = strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	model = strings.TrimSpace(model)
 	if baseURL == "" || model == "" {
@@ -137,6 +148,7 @@ func completeAIEndpointContext(ctx context.Context, baseURL, model, apiKey, syst
 			{"role": "system", "content": systemPrompt},
 			{"role": "user", "content": userPrompt},
 		},
+		"cache_prompt": cachePrompt,
 	}
 	if jsonMode {
 		payload["response_format"] = map[string]string{"type": "json_object"}
@@ -188,6 +200,13 @@ func toOpenAIChatMessages(raw any) ([]openai.ChatCompletionMessageParamUnion, er
 						},
 					},
 				})
+			}
+			if m.ReasoningContent != "" {
+				// preserve_thinking: re-send the assistant turn's
+				// reasoning exactly as received. Dropping or editing
+				// it changes the rendered prefix from this turn on
+				// and forfeits the llama.cpp prefill cache hit.
+				assistant.SetExtraFields(map[string]any{"reasoning_content": m.ReasoningContent})
 			}
 			out = append(out, openai.ChatCompletionMessageParamUnion{OfAssistant: assistant})
 		default:
@@ -295,6 +314,12 @@ func prepareAICompletionRequest(baseURL, apiKey string, payload map[string]inter
 	if caching, explicit := payload["caching"]; explicit {
 		opts = append(opts, option.WithJSONSet("caching", caching))
 	}
+	if cachePrompt, explicit := payload["cache_prompt"].(bool); explicit {
+		// llama.cpp prompt-cache hygiene: one-shot jobs pass false so
+		// they do not evict long-lived investigation prefixes from
+		// --cache-ram; investigation loops pass true.
+		opts = append(opts, option.WithJSONSet("cache_prompt", cachePrompt))
+	}
 	return params, opts, nil
 }
 
@@ -316,6 +341,7 @@ func requestAICompletion(ctx context.Context, baseURL, apiKey string, payload ma
 	result.Usage.PromptTokens = int(resp.Usage.PromptTokens)
 	result.Usage.CompletionTokens = int(resp.Usage.CompletionTokens)
 	result.Usage.TotalTokens = int(resp.Usage.TotalTokens)
+	result.Usage.CachedTokens = int(resp.Usage.PromptTokensDetails.CachedTokens)
 
 	for _, choice := range resp.Choices {
 		msg := aiChatMessage{
@@ -367,9 +393,12 @@ func requestAICompletionStreaming(ctx context.Context, baseURL, apiKey string, p
 	finishReason := ""
 	model := ""
 	var usage struct {
-		PromptTokens     int `json:"prompt_tokens"`
-		CompletionTokens int `json:"completion_tokens"`
-		TotalTokens      int `json:"total_tokens"`
+		PromptTokens        int `json:"prompt_tokens"`
+		CompletionTokens    int `json:"completion_tokens"`
+		TotalTokens         int `json:"total_tokens"`
+		PromptTokensDetails struct {
+			CachedTokens int `json:"cached_tokens"`
+		} `json:"prompt_tokens_details"`
 	}
 	toolByIndex := map[int64]*aiToolCall{}
 	toolOrder := []int64{}
@@ -383,6 +412,7 @@ func requestAICompletionStreaming(ctx context.Context, baseURL, apiKey string, p
 			usage.PromptTokens = int(chunk.Usage.PromptTokens)
 			usage.CompletionTokens = int(chunk.Usage.CompletionTokens)
 			usage.TotalTokens = int(chunk.Usage.TotalTokens)
+			usage.PromptTokensDetails.CachedTokens = int(chunk.Usage.PromptTokensDetails.CachedTokens)
 		}
 		for _, choice := range chunk.Choices {
 			if choice.FinishReason != "" {
@@ -437,6 +467,7 @@ func requestAICompletionStreaming(ctx context.Context, baseURL, apiKey string, p
 	result.Usage.PromptTokens = usage.PromptTokens
 	result.Usage.CompletionTokens = usage.CompletionTokens
 	result.Usage.TotalTokens = usage.TotalTokens
+	result.Usage.CachedTokens = usage.PromptTokensDetails.CachedTokens
 	result.Choices = append(result.Choices, struct {
 		Message      aiChatMessage `json:"message"`
 		FinishReason string        `json:"finish_reason"`

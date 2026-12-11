@@ -688,6 +688,68 @@ func renderSentinelCompiledContext(compiled SentinelCompiledContext) string {
 	return string(encoded)
 }
 
+// sentinelStaticLayer renders Layer 2 of the prompt-cache layout:
+// per-case stable scope data with volatile fields (created_at)
+// stripped, so the serialized block is byte-identical across
+// investigations of the same case. Returns "" when no case_scope
+// item is present.
+func sentinelStaticLayer(compiled SentinelCompiledContext) string {
+	for _, item := range compiled.Items {
+		if item.Kind != "case_scope" {
+			continue
+		}
+		var scope map[string]interface{}
+		if err := json.Unmarshal(item.Data, &scope); err != nil {
+			return ""
+		}
+		layer := struct {
+			Kind                string `json:"kind"`
+			InstructionBoundary string `json:"instruction_boundary"`
+			CaseID              string `json:"case_id"`
+			Source              string `json:"source"`
+			SiteID              string `json:"site_id"`
+			DeviceID            string `json:"device_id"`
+			Severity            string `json:"severity"`
+			Status              string `json:"status"`
+		}{
+			Kind:                "case_scope_static",
+			InstructionBoundary: compiled.InstructionBoundary,
+			CaseID:              sentinelScopeStringField(scope, "case_id"),
+			Source:              sentinelScopeStringField(scope, "source"),
+			SiteID:              sentinelScopeStringField(scope, "site_id"),
+			DeviceID:            sentinelScopeStringField(scope, "device_id"),
+			Severity:            sentinelScopeStringField(scope, "severity"),
+			Status:              sentinelScopeStringField(scope, "status"),
+		}
+		encoded, err := json.Marshal(layer)
+		if err != nil {
+			return ""
+		}
+		return string(encoded)
+	}
+	return ""
+}
+
+func sentinelScopeStringField(m map[string]interface{}, key string) string {
+	s, _ := m[key].(string)
+	return s
+}
+
+// sentinelVolatileLayer renders Layer 3: every compiled item except
+// case_scope (covered by the static layer), preserving the
+// compiler's deterministic item order.
+func sentinelVolatileLayer(compiled SentinelCompiledContext) string {
+	filtered := compiled
+	filtered.Items = make([]SentinelContextItem, 0, len(compiled.Items))
+	for _, item := range compiled.Items {
+		if item.Kind == "case_scope" {
+			continue
+		}
+		filtered.Items = append(filtered.Items, item)
+	}
+	return renderSentinelCompiledContext(filtered)
+}
+
 func sentinelConversationCaseID(schema, conversationID string) (string, error) {
 	safeSchema, err := sentinelSchema(schema)
 	if err != nil {
@@ -1047,6 +1109,17 @@ func sentinelCaseRecentlyAutoInvestigated(raw json.RawMessage, now time.Time, co
 	return now.Sub(last) < cooldown
 }
 
+var sentinelSiteInvestigationLocks sync.Map // string -> *sync.Mutex
+
+// sentinelSiteInvestigationMutex serializes automatic investigations
+// per tenant+site. The inference server runs parallel=1, so
+// same-site bursts aborted by interleaving other sites lose prompt
+// cache locality; grouping them keeps the site prefix hot.
+func sentinelSiteInvestigationMutex(key string) *sync.Mutex {
+	m, _ := sentinelSiteInvestigationLocks.LoadOrStore(key, &sync.Mutex{})
+	return m.(*sync.Mutex)
+}
+
 func claimSentinelAutoInvestigationSlot(schema, caseID, cooldownKey string, now time.Time, cooldown time.Duration) bool {
 	caseKey := schema + ":" + caseID
 	fpKey := ""
@@ -1107,6 +1180,13 @@ func investigateSentinelCaseContextWithQuery(schema, caseID string, customQuery 
 	if count, err := claim.RowsAffected(); err != nil || count == 0 {
 		return
 	}
+	siteKey := item.SiteID
+	if siteKey == "" {
+		siteKey = "case:" + caseID
+	}
+	siteLock := sentinelSiteInvestigationMutex(schema + "|" + siteKey)
+	siteLock.Lock()
+	defer siteLock.Unlock()
 	query := "Investigate the current Sentinel Case using its scoped evidence and current OMEGA observations. Determine the current status, likely cause, and next safe step."
 	if strings.TrimSpace(customQuery) != "" {
 		query = customQuery

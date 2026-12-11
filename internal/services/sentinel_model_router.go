@@ -203,7 +203,10 @@ func completeSentinelTextReasoning(ctx context.Context, class SentinelReasoningC
 		if legacyOnly && route.ToolMode != "legacy_json" {
 			continue
 		}
-		content, model, tokens, err := completeAIEndpointContext(ctx, route.BaseURL, route.Model, route.APIKey, systemPrompt, userPrompt, jsonMode, route.EnableThinking)
+		// Optional one-shot classes must not pollute the llama.cpp
+		// prompt cache; investigation classes participate in it.
+		cachePrompt := class != SentinelReasoningCuration && class != SentinelReasoningFrontierEscalation
+		content, model, tokens, err := completeAIEndpointContextWithCache(ctx, route.BaseURL, route.Model, route.APIKey, systemPrompt, userPrompt, jsonMode, route.EnableThinking, cachePrompt)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", candidate, err))
 			continue

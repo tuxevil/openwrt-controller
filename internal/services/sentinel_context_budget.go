@@ -223,6 +223,12 @@ func compactSentinelCompiledContext(compiled *SentinelCompiledContext, maxContex
 	return before, current, compacted
 }
 
+// compactSentinelNativeMessages is the single deliberate exception
+// to the append-only history rule: it rewrites earlier tool results
+// ONLY when the conversation exceeds its token budget (hard limit;
+// the server context would overflow otherwise). In normal loops it
+// never fires, preserving the byte-stable prefix llama.cpp's slot
+// cache depends on.
 func compactSentinelNativeMessages(route SentinelModelRoute, messages []aiChatMessage, catalog []map[string]any, budgetTokens int) (int, int, int) {
 	if budgetTokens <= 0 || len(messages) <= 3 {
 		return 0, 0, 0
