@@ -777,6 +777,9 @@ func resolveSentinelConversationCase(schema, conversationID, requestedCaseID, si
 	if err != nil {
 		return SentinelCase{}, err
 	}
+	if conversation.Status == SentinelConversationArchived {
+		return SentinelCase{}, ErrSentinelConversationArchived
+	}
 	if requestedCaseID != "" {
 		item, err := GetSentinelCase(schema, requestedCaseID)
 		if err != nil {

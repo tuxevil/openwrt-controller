@@ -43,16 +43,21 @@
       <aside v-if="showLeft" class="pane pane-left" data-testid="session-pane">
         <section class="pane-section grow">
           <div class="pane-head">
-            <span>SESIONES</span>
+            <span>{{ showArchivedSessions ? 'ARCHIVADAS' : 'SESIONES' }}</span>
             <span class="pane-head-actions">
+              <button type="button" class="mini-btn" :disabled="busy" @click="toggleArchivedSessions" data-testid="toggle-archived-sessions">
+                {{ showArchivedSessions ? 'Ver activas' : 'Archivadas' }}
+              </button>
               <button type="button" class="mini-btn" :disabled="busy" @click="newSession">+ nueva</button>
               <button type="button" class="mini-btn" @click="showLeft = false" title="Cerrar panel">✕</button>
             </span>
           </div>
           <p v-if="sessionError" class="pane-error" role="alert">{{ sessionError }}</p>
-          <p v-else-if="!conversations.length" class="pane-empty">Aún no hay conversaciones.<br>La primera se crea al enviar tu primer mensaje.</p>
+          <p v-else-if="!conversations.length" class="pane-empty">
+            {{ showArchivedSessions ? 'No hay sesiones archivadas.' : 'Aún no hay conversaciones. La primera se crea al enviar tu primer mensaje.' }}
+          </p>
           <ul class="session-list" data-testid="session-list">
-            <li v-for="item in conversations" :key="item.id">
+            <li v-for="item in conversations" :key="item.id" class="session-row">
               <button
                 type="button"
                 class="session-item"
@@ -64,6 +69,20 @@
                 <span class="session-title">{{ item.title || 'Sin título' }}</span>
                 <span class="session-meta">{{ fmtDate(item.updated_at || item.created_at) }}</span>
               </button>
+              <span class="session-actions">
+                <button
+                  v-if="!showArchivedSessions"
+                  type="button"
+                  class="mini-btn"
+                  :data-testid="`archive-session-${item.id}`"
+                  :title="`Archivar sesión ${item.title || ''}`"
+                  @click="archiveSession(item)"
+                >🗂 Archivar</button>
+                <template v-else>
+                  <button type="button" class="mini-btn" :data-testid="`restore-session-${item.id}`" @click="restoreSession(item)">Restaurar</button>
+                  <button type="button" class="mini-btn reject" :data-testid="`delete-session-${item.id}`" @click="deleteSession(item)">Eliminar</button>
+                </template>
+              </span>
             </li>
           </ul>
         </section>
@@ -149,12 +168,14 @@
             data-testid="composer-input"
             rows="2"
             maxlength="8000"
-            :disabled="busy && !running"
-            placeholder="Escribe una consulta para Sentinel…  (Enter para enviar · Shift+Enter nueva línea)"
+            :disabled="(busy && !running) || currentArchived"
+            :placeholder="currentArchived
+              ? 'Sesión archivada — restáurala desde Archivadas para continuar escribiendo.'
+              : 'Escribe una consulta para Sentinel…  (Enter para enviar · Shift+Enter nueva línea)'"
             aria-label="Consulta para Sentinel"
             @keydown="onComposerKeydown"
           ></textarea>
-          <button type="submit" class="send-btn" :disabled="busy || !query.trim()" data-testid="composer-send">
+          <button type="submit" class="send-btn" :disabled="busy || currentArchived || !query.trim()" data-testid="composer-send">
             {{ running ? 'Investigando…' : 'Enviar ↵' }}
           </button>
         </form>
@@ -458,13 +479,54 @@ async function scrollChat() {
 }
 
 // ── sessions ──
+const showArchivedSessions = ref(false);
+const currentArchived = ref(false);
+
 async function refreshSessions() {
   try {
-    const { data } = await api.client.get('/sentinel/conversations', requestOptions);
+    const url = showArchivedSessions.value ? '/sentinel/conversations?archived=true' : '/sentinel/conversations';
+    const { data } = await api.client.get(url, requestOptions);
     conversations.value = data.data || [];
     sessionError.value = '';
   } catch {
     if (!lifetime.signal.aborted) sessionError.value = 'No se pudo cargar el historial de sesiones.';
+  }
+}
+
+async function toggleArchivedSessions() {
+  showArchivedSessions.value = !showArchivedSessions.value;
+  await refreshSessions();
+}
+
+async function archiveSession(item) {
+  if (!window.confirm(`¿Archivar la sesión "${item.title || 'Sin título'}"? Desaparecerá de la lista normal y podrás restaurarla desde Archivadas.`)) return;
+  try {
+    await api.client.post(`/sentinel/conversations/${item.id}/archive`, {}, requestOptions);
+    if (item.id === conversationID.value) newSession();
+    await refreshSessions();
+  } catch {
+    sessionError.value = 'No se pudo archivar la sesión.';
+  }
+}
+
+async function restoreSession(item) {
+  try {
+    await api.client.post(`/sentinel/conversations/${item.id}/restore`, {}, requestOptions);
+    if (item.id === conversationID.value) currentArchived.value = false;
+    await refreshSessions();
+  } catch {
+    sessionError.value = 'No se pudo restaurar la sesión.';
+  }
+}
+
+async function deleteSession(item) {
+  if (!window.confirm(`¿Eliminar definitivamente la sesión "${item.title || 'Sin título'}"? Se borran sus mensajes y esta acción no se puede deshacer.`)) return;
+  try {
+    await api.client.delete(`/sentinel/conversations/${item.id}`, requestOptions);
+    if (item.id === conversationID.value) newSession();
+    await refreshSessions();
+  } catch {
+    sessionError.value = 'No se pudo eliminar la sesión.';
   }
 }
 
@@ -477,6 +539,7 @@ async function openConversation(id) {
       ? (await api.client.get(`/sentinel/conversations/${id}`, requestOptions)).data
       : null;
     conversationID.value = id || '';
+    currentArchived.value = conversation?.status === 'ARCHIVED';
     pendingSite = '';
     messages.value = conversation?.messages || [];
     liveTurns.value = [];
@@ -494,6 +557,7 @@ async function openConversation(id) {
 function newSession() {
   if (busy.value) return;
   conversationID.value = '';
+  currentArchived.value = false;
   pendingSite = '';
   messages.value = [];
   liveTurns.value = [];
@@ -510,7 +574,7 @@ function useQuickPrompt(prompt) {
 // ── chat send / streaming ──
 async function ask() {
   const question = query.value.trim();
-  if (!question || busy.value) return;
+  if (!question || busy.value || currentArchived.value) return;
   running.value = true;
   error.value = '';
   streamingAnswer.value = '';
@@ -876,6 +940,9 @@ onUnmounted(() => {
 }
 .session-item:hover:not(:disabled), .mini-item:hover { background: rgba(0, 240, 255, 0.07); border-color: var(--line-soft); }
 .session-item.active { border-color: rgba(0, 240, 255, 0.45); background: rgba(0, 240, 255, 0.1); color: #fff; }
+.session-row { display: flex; gap: 0.35rem; align-items: stretch; }
+.session-row .session-item { flex: 1; min-width: 0; }
+.session-actions { display: flex; flex-direction: column; gap: 0.25rem; justify-content: center; flex-shrink: 0; }
 .session-title, .mini-title { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; display: block; width: 100%; }
 .session-meta, .mini-meta { color: #64748b; font-size: 0.66rem; }
 .mini-item { flex-direction: row; align-items: center; gap: 0.45rem; }

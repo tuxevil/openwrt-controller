@@ -116,7 +116,7 @@ func CreateSentinelConversationHandler(w http.ResponseWriter, r *http.Request) {
 }
 
 func ListSentinelConversationsHandler(w http.ResponseWriter, r *http.Request) {
-	conversations, err := services.ListSentinelConversations(sentinelSchemaFromRequest(r), parseSentinelLimit(r))
+	conversations, err := services.ListSentinelConversationsWithArchived(sentinelSchemaFromRequest(r), parseSentinelLimit(r), r.URL.Query().Get("archived") == "true")
 	if err != nil {
 		writeSentinelError(w, http.StatusInternalServerError, "LIST_FAILED", "could not list Sentinel conversations")
 		return
@@ -139,6 +139,48 @@ func GetSentinelConversationHandler(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeSentinelJSON(w, http.StatusOK, conversation)
+}
+
+func setSentinelConversationArchivedHandler(w http.ResponseWriter, r *http.Request, archived bool) {
+	conversationID := r.PathValue("conversation_id")
+	if !parseSentinelID(w, conversationID) {
+		return
+	}
+	conversation, err := services.SetSentinelConversationArchived(sentinelSchemaFromRequest(r), conversationID, archived)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeSentinelError(w, http.StatusNotFound, "NOT_FOUND", "Sentinel conversation not found")
+		return
+	}
+	if err != nil {
+		writeSentinelError(w, http.StatusInternalServerError, "ARCHIVE_FAILED", "could not archive Sentinel conversation")
+		return
+	}
+	writeSentinelJSON(w, http.StatusOK, conversation)
+}
+
+func ArchiveSentinelConversationHandler(w http.ResponseWriter, r *http.Request) {
+	setSentinelConversationArchivedHandler(w, r, true)
+}
+
+func RestoreSentinelConversationHandler(w http.ResponseWriter, r *http.Request) {
+	setSentinelConversationArchivedHandler(w, r, false)
+}
+
+func DeleteSentinelConversationHandler(w http.ResponseWriter, r *http.Request) {
+	conversationID := r.PathValue("conversation_id")
+	if !parseSentinelID(w, conversationID) {
+		return
+	}
+	err := services.DeleteSentinelConversation(sentinelSchemaFromRequest(r), conversationID)
+	if errors.Is(err, sql.ErrNoRows) {
+		writeSentinelError(w, http.StatusNotFound, "NOT_FOUND", "Sentinel conversation not found")
+		return
+	}
+	if err != nil {
+		writeSentinelError(w, http.StatusInternalServerError, "DELETE_FAILED", "could not delete Sentinel conversation")
+		return
+	}
+	writeSentinelJSON(w, http.StatusOK, map[string]string{"status": "deleted", "conversation_id": conversationID})
 }
 
 func PostSentinelMessageHandler(w http.ResponseWriter, r *http.Request) {

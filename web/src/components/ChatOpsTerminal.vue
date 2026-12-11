@@ -43,6 +43,11 @@ async function restorePersistedConversation() {
   if (!conversationId.value) return
   try {
     const res = await api.client.get(`/sentinel/conversations/${conversationId.value}`)
+    if (res.data.status === 'ARCHIVED') {
+      localStorage.removeItem('sentinel_conversation_id')
+      conversationId.value = ''
+      return
+    }
     restoreConversation(res.data.messages)
   } catch (err) {
     localStorage.removeItem('sentinel_conversation_id')

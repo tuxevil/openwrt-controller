@@ -69,6 +69,9 @@ const NOTIFICATIONS = [
 
 function mockApi({ sessions = SESSIONS } = {}) {
   vi.spyOn(api.client, 'get').mockImplementation(async (url) => {
+    if (url === '/sentinel/conversations?archived=true') {
+      return { data: { data: [{ id: 'conv-old', title: 'Sesión vieja', status: 'ARCHIVED', updated_at: '2026-12-01T10:00:00Z' }] } }
+    }
     if (url === '/sentinel/conversations') return { data: { data: sessions } }
     if (url === '/sentinel/conversations/conv-2') {
       return {
@@ -95,6 +98,7 @@ function mockApi({ sessions = SESSIONS } = {}) {
     if (url === '/sites') return { data: { data: [{ id: 'site-1', name: 'Pallatanga HQ' }] } }
     return { data: { data: [] } }
   })
+  vi.spyOn(api.client, 'delete').mockResolvedValue({ data: { status: 'deleted' } })
   vi.spyOn(api.client, 'post').mockImplementation(async (url) => {
     if (url === '/sentinel/conversations') return { data: { id: 'conv-new', title: 'Nueva consulta' } }
     if (url.startsWith('/sentinel/conversations/') && url.includes('/messages')) return { data: { id: 'run-1' } }
@@ -203,6 +207,45 @@ describe('SentinelConsole', () => {
       expect.objectContaining({ signal: expect.anything() }),
     )
     expect(wrapper.get('[data-testid="chat-scroll"]').text()).toContain('La flota está sana: 3 de 3 nodos frescos.')
+
+    wrapper.unmount()
+  })
+
+  it('archives a session from the list', async () => {
+    mockApi()
+    const wrapper = mountConsole()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="archive-session-conv-1"]').trigger('click')
+    await flushPromises()
+
+    expect(api.client.post).toHaveBeenCalledWith(
+      '/sentinel/conversations/conv-1/archive',
+      {},
+      expect.objectContaining({ signal: expect.anything() }),
+    )
+
+    wrapper.unmount()
+  })
+
+  it('shows archived sessions with restore and delete actions', async () => {
+    mockApi()
+    const wrapper = mountConsole()
+    await flushPromises()
+
+    await wrapper.get('[data-testid="toggle-archived-sessions"]').trigger('click')
+    await flushPromises()
+
+    expect(wrapper.get('[data-testid="session-list"]').text()).toContain('Sesión vieja')
+    expect(wrapper.get('[data-testid="restore-session-conv-old"]').exists()).toBe(true)
+
+    await wrapper.get('[data-testid="delete-session-conv-old"]').trigger('click')
+    await flushPromises()
+
+    expect(api.client.delete).toHaveBeenCalledWith(
+      '/sentinel/conversations/conv-old',
+      expect.objectContaining({ signal: expect.anything() }),
+    )
 
     wrapper.unmount()
   })

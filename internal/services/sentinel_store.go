@@ -21,6 +21,16 @@ var (
 	ErrSentinelProposalUnknownDevice = errors.New("proposal device_id does not match a managed device")
 )
 
+// Conversation lifecycle stored in sentinel_conversations.status.
+// Archiving is reversible and keeps messages/runs; hard delete is a
+// separate, explicit operation available only from the archived view.
+const (
+	SentinelConversationOpen     = "OPEN"
+	SentinelConversationArchived = "ARCHIVED"
+)
+
+var ErrSentinelConversationArchived = fmt.Errorf("conversation is archived")
+
 type SentinelConversation struct {
 	ID        string                `json:"id"`
 	Title     string                `json:"title"`
@@ -115,8 +125,12 @@ func QueueSentinelMessageForSite(schema, conversationID, query, siteID, createdB
 	if strings.TrimSpace(query) == "" || len(query) > 8000 {
 		return SentinelRun{}, fmt.Errorf("query must contain between 1 and 8000 characters")
 	}
-	if _, err := GetSentinelConversation(schema, conversationID); err != nil {
+	conversation, err := GetSentinelConversation(schema, conversationID)
+	if err != nil {
 		return SentinelRun{}, err
+	}
+	if conversation.Status == SentinelConversationArchived {
+		return SentinelRun{}, ErrSentinelConversationArchived
 	}
 	if err := appendSentinelMessage(schema, conversationID, "user", query, nil); err != nil {
 		return SentinelRun{}, err
@@ -353,6 +367,13 @@ func CreateSentinelConversation(schema, title, createdBy string) (SentinelConver
 }
 
 func ListSentinelConversations(schema string, limit int) ([]SentinelConversation, error) {
+	return ListSentinelConversationsWithArchived(schema, limit, false)
+}
+
+// ListSentinelConversationsWithArchived lists either the active
+// conversations (default, archived excluded) or only the archived
+// ones, so the console can offer a reversible archive view.
+func ListSentinelConversationsWithArchived(schema string, limit int, archived bool) ([]SentinelConversation, error) {
 	safeSchema, err := sentinelSchema(schema)
 	if err != nil {
 		return nil, err
@@ -360,8 +381,13 @@ func ListSentinelConversations(schema string, limit int) ([]SentinelConversation
 	if limit < 1 || limit > 100 {
 		limit = 50
 	}
+	statusFilter := "status <> $2"
+	statusArg := SentinelConversationArchived
+	if archived {
+		statusFilter = "status = $2"
+	}
 	rows, err := database.DB.Query(fmt.Sprintf(`SELECT id::text, title, status, created_by, created_at, updated_at
-        FROM %s.sentinel_conversations ORDER BY updated_at DESC LIMIT $1`, safeSchema), limit)
+        FROM %s.sentinel_conversations WHERE %s ORDER BY updated_at DESC LIMIT $1`, safeSchema, statusFilter), limit, statusArg)
 	if err != nil {
 		return nil, err
 	}
@@ -391,6 +417,48 @@ func GetSentinelConversation(schema, conversationID string) (SentinelConversatio
 	}
 	conversation.Messages, err = listSentinelMessageViews(safeSchema, conversationID)
 	return conversation, err
+}
+
+// SetSentinelConversationArchived toggles the reversible archive
+// state of a conversation. Archived conversations disappear from the
+// default list and reject new messages until restored.
+func SetSentinelConversationArchived(schema, conversationID string, archived bool) (SentinelConversation, error) {
+	safeSchema, err := sentinelSchema(schema)
+	if err != nil {
+		return SentinelConversation{}, err
+	}
+	status := SentinelConversationArchived
+	if !archived {
+		status = SentinelConversationOpen
+	}
+	var conversation SentinelConversation
+	err = database.DB.QueryRow(fmt.Sprintf(`UPDATE %s.sentinel_conversations
+		SET status = $2, updated_at = CURRENT_TIMESTAMP WHERE id = $1
+		RETURNING id::text, title, status, created_by, created_at, updated_at`, safeSchema), conversationID, status).
+		Scan(&conversation.ID, &conversation.Title, &conversation.Status, &conversation.CreatedBy, &conversation.CreatedAt, &conversation.UpdatedAt)
+	return conversation, err
+}
+
+// DeleteSentinelConversation hard-deletes a conversation. Messages
+// and runs cascade; proposals keep their row with conversation_id
+// set NULL by the FK, so approval history is not lost.
+func DeleteSentinelConversation(schema, conversationID string) error {
+	safeSchema, err := sentinelSchema(schema)
+	if err != nil {
+		return err
+	}
+	result, err := database.DB.Exec(fmt.Sprintf(`DELETE FROM %s.sentinel_conversations WHERE id = $1`, safeSchema), conversationID)
+	if err != nil {
+		return err
+	}
+	affected, err := result.RowsAffected()
+	if err != nil {
+		return err
+	}
+	if affected == 0 {
+		return sql.ErrNoRows
+	}
+	return nil
 }
 
 func listSentinelMessageViews(safeSchema, conversationID string) ([]SentinelMessageView, error) {
