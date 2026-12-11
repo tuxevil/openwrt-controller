@@ -189,7 +189,10 @@ const noteForm = ref({ site_id: '', device_id: '', title: '', content: '' });
 const notifications = ref([]);
 const notificationsUnread = ref(0);
 const notificationsError = ref('');
-const showNotificationHistory = ref(false);
+// Open on the recent history: alerts that were already acknowledged
+// used to disappear from the dashboard entirely, which made them
+// impossible to find after the browser notification fired.
+const showNotificationHistory = ref(true);
 
 const fetchNotifications = async () => {
   try {
