@@ -5,6 +5,45 @@
       <p class="subtitle">Automated Multi-Device Anomaly Correlation</p>
     </div>
 
+    <div class="notifications-panel" id="sentinel-notifications">
+      <div class="notifications-head">
+        <h2 class="neon-cyan">SENTINEL ALERTS</h2>
+        <span v-if="notificationsUnread" class="notif-count">{{ notificationsUnread }} SIN LEER</span>
+        <button type="button" class="action-btn neon-btn" @click="toggleNotificationsHistory">
+          {{ showNotificationHistory ? 'Solo no leídas' : 'Ver historial' }}
+        </button>
+      </div>
+      <p v-if="notificationsError" class="error-msg">{{ notificationsError }}</p>
+      <p v-if="!notifications.length" class="notif-empty">
+        {{ showNotificationHistory ? 'No hay notificaciones registradas.' : 'Sin notificaciones pendientes.' }}
+      </p>
+      <article
+        v-for="notification in notifications"
+        :key="notification.id"
+        class="notif-item"
+        :class="notification.severity === 'CRITICAL' || notification.severity === 'REGRESSION' ? 'notif-critical' : ''"
+      >
+        <div class="notif-main">
+          <span class="severity-badge" :class="notification.severity.toLowerCase()">{{ notification.severity }}</span>
+          <strong>{{ notification.title }}</strong>
+          <span class="operator-case-status">{{ notification.event }}</span>
+        </div>
+        <p>{{ notification.body }}</p>
+        <div class="notif-actions">
+          <span class="notif-time">{{ new Date(notification.created_at).toLocaleString() }}</span>
+          <button v-if="notification.case_id" type="button" class="notif-link" @click="openNotificationCase(notification)">
+            Ver caso
+          </button>
+          <button v-if="!notification.acknowledged_at" type="button" class="notif-link" @click="ackNotification(notification)">
+            Entendido
+          </button>
+          <span v-else class="notif-time">
+            Revisado por {{ notification.acknowledged_by || 'operador' }}
+          </span>
+        </div>
+      </article>
+    </div>
+
     <SentinelConversation />
 
     <div class="manual-trigger-panel">
@@ -118,10 +157,13 @@
 
 <script setup>
 import { ref, onMounted, onUnmounted } from 'vue';
+import { useRouter } from 'vue-router';
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
 import api from '../services/api';
 import SentinelConversation from '../components/SentinelConversation.vue';
+
+const router = useRouter();
 
 const renderMarkdown = (text) => {
   if (!text) return '';
@@ -144,6 +186,42 @@ const operatorNotes = ref([]);
 const savingNote = ref(false);
 const editingNoteId = ref('');
 const noteForm = ref({ site_id: '', device_id: '', title: '', content: '' });
+const notifications = ref([]);
+const notificationsUnread = ref(0);
+const notificationsError = ref('');
+const showNotificationHistory = ref(false);
+
+const fetchNotifications = async () => {
+  try {
+    const { data } = await api.client.get(
+      `/sentinel/notifications?unread=${showNotificationHistory.value ? 'false' : 'true'}&limit=20`);
+    notifications.value = data.data || [];
+    notificationsUnread.value = notifications.value.filter((item) => !item.acknowledged_at).length;
+    notificationsError.value = '';
+  } catch (e) {
+    notificationsError.value = e.response?.data?.error?.message || 'No se pudieron cargar las notificaciones.';
+  }
+};
+
+const toggleNotificationsHistory = async () => {
+  showNotificationHistory.value = !showNotificationHistory.value;
+  await fetchNotifications();
+};
+
+const ackNotification = async (notification) => {
+  try {
+    await api.client.post(`/sentinel/notifications/${notification.id}/ack`, {});
+    await fetchNotifications();
+  } catch (e) {
+    notificationsError.value = e.response?.data?.error?.message || 'No se pudo registrar el acuse.';
+  }
+};
+
+const openNotificationCase = (notification) => {
+  if (!notification.case_id) return;
+  router.push({ path: '/global/sentinel', query: { case_id: notification.case_id } });
+  document.querySelector('.operator-panel')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+};
 
 const fetchInsights = async () => {
   try {
@@ -298,9 +376,11 @@ const triggerManual = async () => {
 onMounted(() => {
   fetchInsights();
   fetchOperatorState();
+  fetchNotifications();
   pollInterval = setInterval(() => {
     fetchInsights();
     fetchOperatorState();
+    fetchNotifications();
   }, 15000);
 });
 
@@ -644,6 +724,99 @@ h1 {
   border: 1px solid rgba(188, 19, 254, 0.4);
   border-radius: 8px;
   text-align: center;
+}
+
+.notifications-panel {
+  width: 95%;
+  max-width: 95%;
+  margin: 0 auto 2rem;
+  padding: 1.5rem;
+  background: rgba(0, 240, 255, 0.04);
+  border: 1px solid rgba(0, 240, 255, 0.35);
+  border-radius: 8px;
+}
+
+.notifications-head {
+  display: flex;
+  align-items: center;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  margin-bottom: 0.75rem;
+}
+
+.notifications-head h2 {
+  margin: 0;
+  font-size: 1rem;
+  letter-spacing: 0.18em;
+}
+
+.notif-count {
+  color: #ffcf4d;
+  border: 1px solid #ffcf4d;
+  padding: 0 0.4rem;
+  font-size: 0.7rem;
+  letter-spacing: 0.12em;
+}
+
+.notif-empty {
+  color: #7b8a97;
+  font-size: 0.85rem;
+}
+
+.notif-item {
+  padding: 0.85rem;
+  margin-top: 0.6rem;
+  border: 1px solid rgba(0, 240, 255, 0.25);
+  background: rgba(10, 10, 25, 0.7);
+}
+
+.notif-item.notif-critical {
+  border-color: rgba(255, 92, 124, 0.55);
+  background: rgba(60, 0, 12, 0.35);
+}
+
+.notif-main {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  flex-wrap: wrap;
+}
+
+.notif-main strong {
+  color: #fff;
+}
+
+.notif-item p {
+  margin: 0.5rem 0;
+  color: #bbb;
+  white-space: pre-wrap;
+}
+
+.notif-actions {
+  display: flex;
+  align-items: center;
+  gap: 0.9rem;
+  flex-wrap: wrap;
+}
+
+.notif-time {
+  color: #7b8a97;
+  font-size: 0.75rem;
+}
+
+.notif-link {
+  background: none;
+  border: none;
+  color: #00f0ff;
+  text-decoration: underline;
+  cursor: pointer;
+  font: inherit;
+  font-size: 0.78rem;
+  padding: 0;
+}
+
+.notif-link:hover {
+  color: #fff;
 }
 
 .operator-panel {

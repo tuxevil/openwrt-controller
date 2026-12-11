@@ -79,9 +79,11 @@ async function fetchNotifications() {
       if (!seenIds.has(item.id)) {
         seenIds.add(item.id)
         permissionState.value = browserNotificationSupport()
-        if (showBrowserNotification(item)) {
-          await ack(item)
-        }
+        // Keep the in-app inbox item until the operator acknowledges
+        // it. Auto-acking here made the browser notification the only
+        // visible copy, so the alert could not be found in the
+        // dashboard afterwards.
+        showBrowserNotification(item)
       }
     }
   } catch {

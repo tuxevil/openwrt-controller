@@ -51,7 +51,7 @@ export const FLEET_NAV_SECTIONS = [
     label: 'FLEET COMMAND',
     items: [
       { id: 'global-sites', label: 'SITES & ADOPTION', path: '/global', exact: true, icon: 'globe', tone: 'green', keywords: ['home', 'sites', 'pending', 'adopt'] },
-      { id: 'global-sentinel', label: 'SENTINEL AI', path: '/global/sentinel', icon: 'eye', tone: 'cyan', keywords: ['ai', 'pulse', 'anomalies', 'proposals', 'notes'] },
+      { id: 'global-sentinel', label: 'SENTINEL AI', path: '/global/sentinel', icon: 'eye', tone: 'cyan', keywords: ['ai', 'pulse', 'anomalies', 'proposals', 'notes', 'notifications', 'notificaciones', 'alertas', 'alerts'] },
       { id: 'global-orchestrator', label: 'ORCHESTRATOR', path: '/orchestrator', exact: true, icon: 'bolt', tone: 'amber', keywords: ['profiles', 'mass', 'commands', 'batch'] },
       { id: 'global-agent', label: 'AGENT FLEET', path: '/orchestrator/agent', icon: 'cpu', tone: 'amber', keywords: ['agents', 'updates', 'telemetry', 'firmware'] },
       { id: 'global-map', label: 'GEO MAP', path: '/map', icon: 'pin', tone: 'cyan', keywords: ['world', 'locations', 'gps'] },
