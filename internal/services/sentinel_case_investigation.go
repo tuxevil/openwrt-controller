@@ -318,6 +318,11 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 		var model string
 		var tokens int
 		var err error
+		if native != nil && sentinelIsFollowThroughSource(caseItem.Source) && result.Proposal == nil && modelToolCalls >= modelToolLimit {
+			// Read budget exhausted with no draft yet: force the
+			// reserved final call to be a proposal tool call.
+			native.requireProposalOnly = true
+		}
 		if native != nil {
 			envelope, model, tokens, err = native.next(ctx, sentinelNativeRemaining(modelToolLimit, modelToolCalls, native.allowProposal, result.Proposal != nil))
 		} else {
@@ -352,6 +357,11 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 			if shouldNudge, nudgePrompt := sentinelShouldNudgeForProposal(query, native.allowProposal, result.Proposal != nil, proposalNudged, envelope.Message); shouldNudge {
 				proposalNudged = true
 				native.requireToolOnce = true
+				if sentinelIsFollowThroughSource(caseItem.Source) {
+					// Deterministic convergence: the next turn may
+					// only call proposal tools, not more reads.
+					native.requireProposalOnly = true
+				}
 				native.messages = append(native.messages, aiChatMessage{
 					Role:    "user",
 					Content: nudgePrompt,

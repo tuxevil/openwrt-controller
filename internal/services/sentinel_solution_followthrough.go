@@ -188,6 +188,21 @@ func sentinelNativeRemaining(toolLimit, toolCalls int, allowProposal, hasProposa
 	return remaining
 }
 
+// sentinelProposalOnlyCatalog filters a native tool catalog down to
+// the proposal tools, for the forced-convergence final turn of a
+// follow-through investigation.
+func sentinelProposalOnlyCatalog(catalog []map[string]any) []map[string]any {
+	filtered := make([]map[string]any, 0, 3)
+	for _, entry := range catalog {
+		fn, _ := entry["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if sentinelIsProposalToolName(name) {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}
+
 func sentinelSolutionFollowThroughEnabled(getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv

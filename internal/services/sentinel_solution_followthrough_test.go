@@ -185,6 +185,24 @@ func TestSentinelNativeRemainingReservesProposalCall(t *testing.T) {
 	}
 }
 
+func TestSentinelProposalOnlyCatalog(t *testing.T) {
+	full := sentinelNativeCatalogForNames(nil, true)
+	only := sentinelProposalOnlyCatalog(full)
+	if len(only) != 3 {
+		t.Fatalf("proposal-only catalog = %d entries, want 3", len(only))
+	}
+	for _, entry := range only {
+		fn, _ := entry["function"].(map[string]any)
+		name, _ := fn["name"].(string)
+		if !sentinelIsProposalToolName(name) {
+			t.Fatalf("non-proposal tool %q leaked into proposal-only catalog", name)
+		}
+	}
+	if got := sentinelProposalOnlyCatalog(sentinelNativeCatalogForNames(nil, false)); len(got) != 0 {
+		t.Fatalf("catalog without proposals must filter to empty, got %d", len(got))
+	}
+}
+
 func TestSentinelFollowThroughSourcesNeverChain(t *testing.T) {
 	if !sentinelIsFollowThroughSource(sentinelSolutionFollowThroughSource) {
 		t.Fatal("solution source must be recognized")

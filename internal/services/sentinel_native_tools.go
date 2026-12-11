@@ -50,9 +50,14 @@ type sentinelNativeConversation struct {
 	requests        int
 	retried         bool
 	requireToolOnce bool
-	allowProposal   bool
-	contextBudget   int
-	onDelta         func(string)
+	// requireProposalOnly restricts the next turn's catalog to the
+	// proposal tools with tool_choice=required, so a follow-through
+	// investigation that has gathered enough evidence cannot spend
+	// its reserved final call on more read tools.
+	requireProposalOnly bool
+	allowProposal       bool
+	contextBudget       int
+	onDelta             func(string)
 }
 
 func newSentinelNativeConversation(class SentinelReasoningClass, prompt, langDirective string, routedTools []string, allowProposal bool) *sentinelNativeConversation {
@@ -471,9 +476,14 @@ func (c *sentinelNativeConversation) next(ctx context.Context, remaining int) (s
 	// early textual-format slip must not disable recovery for the
 	// rest of a long investigation.
 	c.retried = false
+	proposalOnly := c.requireProposalOnly
+	c.requireProposalOnly = false
 	catalog := c.tools
 	if len(catalog) == 0 {
 		catalog = sentinelNativeCatalogForNames(nil, c.allowProposal)
+	}
+	if proposalOnly {
+		catalog = sentinelProposalOnlyCatalog(catalog)
 	}
 	if c.contextBudget > 0 {
 		compactSentinelNativeMessages(c.route, c.messages, catalog, c.contextBudget)
@@ -485,6 +495,8 @@ func (c *sentinelNativeConversation) next(ctx context.Context, remaining int) (s
 	}
 	if remaining <= 0 {
 		payload["tool_choice"] = "none"
+	} else if proposalOnly {
+		payload["tool_choice"] = "required"
 	} else if c.requireToolOnce {
 		payload["tool_choice"] = "required"
 		c.requireToolOnce = false
