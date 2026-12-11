@@ -112,6 +112,52 @@ func TestSentinelInvestigationTimeoutForSource(t *testing.T) {
 	}
 }
 
+func TestSentinelNativeRequestTimeout(t *testing.T) {
+	if got := sentinelNativeRequestTimeout(envFromMap(map[string]string{})); got != 180*time.Second {
+		t.Fatalf("default = %v, want 180s", got)
+	}
+	if got := sentinelNativeRequestTimeout(envFromMap(map[string]string{"SENTINEL_NATIVE_REQUEST_TIMEOUT_SECONDS": "45"})); got != 45*time.Second {
+		t.Fatalf("custom = %v, want 45s", got)
+	}
+	if got := sentinelNativeRequestTimeout(envFromMap(map[string]string{"SENTINEL_NATIVE_REQUEST_TIMEOUT_SECONDS": "1"})); got != 30*time.Second {
+		t.Fatalf("below floor must clamp to 30s, got %v", got)
+	}
+	if got := sentinelNativeRequestTimeout(envFromMap(map[string]string{"SENTINEL_NATIVE_REQUEST_TIMEOUT_SECONDS": "99999"})); got != 600*time.Second {
+		t.Fatalf("above ceiling must clamp to 600s, got %v", got)
+	}
+	if got := sentinelNativeRequestTimeout(envFromMap(map[string]string{"SENTINEL_NATIVE_REQUEST_TIMEOUT_SECONDS": "junk"})); got != 180*time.Second {
+		t.Fatalf("invalid = %v, want default 180s", got)
+	}
+}
+
+func TestSentinelFollowThroughLimits(t *testing.T) {
+	getenv := envFromMap(map[string]string{})
+	rounds, tools, budget := sentinelFollowThroughLimits(getenv, sentinelSolutionFollowThroughSource, sentinelMaxRounds, sentinelMaxToolCalls, 65536)
+	if rounds != 4 || tools != 6 || budget != 24576 {
+		t.Fatalf("follow-through limits = rounds=%d tools=%d budget=%d, want 4/6/24576", rounds, tools, budget)
+	}
+	// Non-follow-through sources keep global bounds untouched.
+	rounds, tools, budget = sentinelFollowThroughLimits(getenv, "incident", sentinelMaxRounds, sentinelMaxToolCalls, 65536)
+	if rounds != sentinelMaxRounds || tools != sentinelMaxToolCalls || budget != 65536 {
+		t.Fatalf("incident limits changed: %d/%d/%d", rounds, tools, budget)
+	}
+	// Smaller caller bounds are never raised.
+	rounds, tools, budget = sentinelFollowThroughLimits(getenv, sentinelVerificationFollowThroughSrc, 2, 3, 8192)
+	if rounds != 2 || tools != 3 || budget != 8192 {
+		t.Fatalf("limits must only cap, never raise: %d/%d/%d", rounds, tools, budget)
+	}
+	// Env overrides clamp into sane ranges.
+	crazy := envFromMap(map[string]string{
+		"SENTINEL_FOLLOWTHROUGH_MAX_ROUNDS":     "999",
+		"SENTINEL_FOLLOWTHROUGH_TOOL_LIMIT":     "999",
+		"SENTINEL_FOLLOWTHROUGH_CONTEXT_BUDGET": "10",
+	})
+	rounds, tools, budget = sentinelFollowThroughLimits(crazy, sentinelSolutionFollowThroughSource, sentinelMaxRounds, sentinelMaxToolCalls, 65536)
+	if rounds != sentinelMaxRounds || tools != sentinelMaxToolCalls || budget != 4096 {
+		t.Fatalf("clamped limits = %d/%d/%d", rounds, tools, budget)
+	}
+}
+
 func TestSentinelFollowThroughSourcesNeverChain(t *testing.T) {
 	if !sentinelIsFollowThroughSource(sentinelSolutionFollowThroughSource) {
 		t.Fatal("solution source must be recognized")

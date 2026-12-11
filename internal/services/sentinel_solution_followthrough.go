@@ -64,6 +64,107 @@ func sentinelInvestigationTimeoutForSource(getenv func(string) string, source st
 	return d
 }
 
+// sentinelNativeRequestTimeout bounds a single native model request.
+// Without it, one stalled generation burns the entire investigation
+// budget (observed live: a request hung until the 300s/600s case
+// deadline with almost no tokens accounted).
+func sentinelNativeRequestTimeout(getenv func(string) string) time.Duration {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	d := 180 * time.Second
+	if raw := strings.TrimSpace(getenv("SENTINEL_NATIVE_REQUEST_TIMEOUT_SECONDS")); raw != "" {
+		if secs, err := strconv.Atoi(raw); err == nil && secs > 0 {
+			d = time.Duration(secs) * time.Second
+		}
+	}
+	if d < 30*time.Second {
+		return 30 * time.Second
+	}
+	if d > 600*time.Second {
+		return 600 * time.Second
+	}
+	return d
+}
+
+func sentinelFollowThroughContextBudget(getenv func(string) string) int {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	budget := 24576
+	if raw := strings.TrimSpace(getenv("SENTINEL_FOLLOWTHROUGH_CONTEXT_BUDGET")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			budget = parsed
+		}
+	}
+	if budget < 4096 {
+		return 4096
+	}
+	if budget > 65536 {
+		return 65536
+	}
+	return budget
+}
+
+func sentinelFollowThroughMaxRounds(getenv func(string) string) int {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	maxRounds := 4
+	if raw := strings.TrimSpace(getenv("SENTINEL_FOLLOWTHROUGH_MAX_ROUNDS")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			maxRounds = parsed
+		}
+	}
+	if maxRounds < 2 {
+		return 2
+	}
+	if maxRounds > sentinelMaxRounds {
+		return sentinelMaxRounds
+	}
+	return maxRounds
+}
+
+func sentinelFollowThroughToolLimit(getenv func(string) string) int {
+	if getenv == nil {
+		getenv = os.Getenv
+	}
+	limit := 6
+	if raw := strings.TrimSpace(getenv("SENTINEL_FOLLOWTHROUGH_TOOL_LIMIT")); raw != "" {
+		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
+			limit = parsed
+		}
+	}
+	if limit < 2 {
+		return 2
+	}
+	if limit > sentinelMaxToolCalls {
+		return sentinelMaxToolCalls
+	}
+	return limit
+}
+
+// sentinelFollowThroughLimits caps investigation bounds for
+// follow-through cases so the second pass converges on a proposal
+// instead of accumulating evidence until it dies by timeout. The
+// follow-up job is narrow: evidence was already gathered by the
+// originating investigation; this pass must choose an action.
+func sentinelFollowThroughLimits(getenv func(string) string, source string, maxRounds, toolLimit, contextBudget int) (int, int, int) {
+	if !sentinelIsFollowThroughSource(source) {
+		return maxRounds, toolLimit, contextBudget
+	}
+	if capped := sentinelFollowThroughMaxRounds(getenv); maxRounds > capped {
+		maxRounds = capped
+	}
+	if capped := sentinelFollowThroughToolLimit(getenv); toolLimit > capped {
+		toolLimit = capped
+	}
+	if capped := sentinelFollowThroughContextBudget(getenv); contextBudget > capped {
+		contextBudget = capped
+	}
+	return maxRounds, toolLimit, contextBudget
+}
+
 func sentinelSolutionFollowThroughEnabled(getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv

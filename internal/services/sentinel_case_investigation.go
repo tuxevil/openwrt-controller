@@ -255,6 +255,7 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 	routedTools := selectSentinelNativeTools(query, caseItem, compiled.TrustedSkillTools)
 	allowProposal := sentinelQueryAllowsProposalTool(reasoningClass, query)
 	contextBudget := sentinelContextBudgetForClass(reasoningClass, os.Getenv)
+	maxRounds, followToolLimit, contextBudget := sentinelFollowThroughLimits(os.Getenv, caseItem.Source, sentinelMaxRounds, sentinelMaxToolCalls, contextBudget)
 	routedCatalog := sentinelNativeCatalogForNames(routedTools, allowProposal)
 	maxCompiledTokens := sentinelCompiledContextBudget(contextBudget, routedCatalog, sentinelNativeSystemPrompt(allowProposal))
 	compactSentinelCompiledContext(&compiled, maxCompiledTokens)
@@ -273,6 +274,9 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 	// space from the 12-call global limit keeps the complete Case investigation
 	// bounded even when a prefetch attempt fails and produces no evidence row.
 	modelToolLimit := sentinelMaxToolCalls - sentinelCaseContextToolReserve
+	if followToolLimit < modelToolLimit {
+		modelToolLimit = followToolLimit
+	}
 	modelToolCalls := 0
 	evidenceNudged := false
 	proposalNudged := false
@@ -296,7 +300,13 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 		}
 	}
 
-	for round := 0; round < sentinelMaxRounds && result.Rounds < sentinelMaxRounds; round++ {
+	if native != nil && sentinelIsFollowThroughSource(caseItem.Source) {
+		// Follow-through must re-read current evidence before choosing
+		// an action; force a native tool call on the first turn.
+		native.requireToolOnce = true
+	}
+
+	for round := 0; round < maxRounds && result.Rounds < maxRounds; round++ {
 		if err := ctx.Err(); err != nil {
 			result.Answer = "Investigation timed out before Sentinel could complete its evidence review."
 			return result, err

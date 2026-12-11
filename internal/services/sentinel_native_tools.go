@@ -490,23 +490,38 @@ func (c *sentinelNativeConversation) next(ctx context.Context, remaining int) (s
 		c.requireToolOnce = false
 	}
 	var tokens int
+	requestAttempt := 0
 	for {
 		start := time.Now()
 		c.requests++
 		var reply aiCompletion
 		var err error
+		reqCtx, cancel := context.WithTimeout(ctx, sentinelNativeRequestTimeout(os.Getenv))
 		if c.onDelta != nil {
-			reply, err = requestAICompletionStreaming(ctx, c.route.BaseURL, c.route.APIKey, payload, c.onDelta)
-			if err != nil {
-				// Fall back to the proven non-streaming transport once.
-				reply, err = requestAICompletion(ctx, c.route.BaseURL, c.route.APIKey, payload)
+			reply, err = requestAICompletionStreaming(reqCtx, c.route.BaseURL, c.route.APIKey, payload, c.onDelta)
+			if err != nil && reqCtx.Err() == nil {
+				// Fall back to the proven non-streaming transport once,
+				// with a fresh per-request deadline.
+				cancel()
+				reqCtx, cancel = context.WithTimeout(ctx, sentinelNativeRequestTimeout(os.Getenv))
+				reply, err = requestAICompletion(reqCtx, c.route.BaseURL, c.route.APIKey, payload)
 			}
 		} else {
-			reply, err = requestAICompletion(ctx, c.route.BaseURL, c.route.APIKey, payload)
+			reply, err = requestAICompletion(reqCtx, c.route.BaseURL, c.route.APIKey, payload)
 		}
+		cancel()
 		if err != nil {
+			// One retry for transport failures and stalled
+			// generations (per-request deadline), unless the
+			// investigation as a whole is already out of time.
+			if requestAttempt == 0 && ctx.Err() == nil {
+				requestAttempt++
+				slog.Info("Sentinel retrying native request after failure", "route", c.route.Class, "request", c.requests, "error", err.Error())
+				continue
+			}
 			return sentinelAssistantTurn{}, c.route.Model, tokens, fmt.Errorf("native model request failed: %w", err)
 		}
+		requestAttempt = 0
 		tokens += reply.Usage.TotalTokens
 		turn, err := c.normalize(reply, remaining)
 		logSentinelNativeTurn(c.route, reply, time.Since(start), len(turn.ToolCalls), err)
