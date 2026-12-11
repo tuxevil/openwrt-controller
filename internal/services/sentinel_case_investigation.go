@@ -280,6 +280,12 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 	modelToolCalls := 0
 	evidenceNudged := false
 	proposalNudged := false
+	// Bounded repair for a proposal draft rejected by the controller's
+	// deterministic validation (observed live: metric names sent as
+	// health_checks). Follow-through must not end with a blocked draft
+	// when one corrective turn can fix it.
+	proposalRepairs := 0
+	const maxProposalRepairs = 1
 	observedCalls := make(map[string]bool)
 	staticBlock := ""
 	if layer := sentinelStaticLayer(compiled); layer != "" {
@@ -420,7 +426,15 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 				}
 				draft, resp, ok := handleSentinelProposalToolCall(schema, compiled, call.Arguments)
 				if draft != nil {
-					result.Proposal = draft
+					if draft.BlockedReason != "" && sentinelIsFollowThroughSource(caseItem.Source) && proposalRepairs < maxProposalRepairs {
+						// Do not let a rejected draft end the follow-through:
+						// the tool result already carries the reason, so force
+						// one corrective proposal turn.
+						proposalRepairs++
+						native.requireProposalOnly = true
+					} else {
+						result.Proposal = draft
+					}
 				}
 				native.addResult(index, call.Name, resp, ok)
 				continue
@@ -432,7 +446,15 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 				}
 				draft, resp, ok := handleSentinelOperationalActionToolCall(schema, compiled, call.Arguments)
 				if draft != nil {
-					result.Proposal = draft
+					if draft.BlockedReason != "" && sentinelIsFollowThroughSource(caseItem.Source) && proposalRepairs < maxProposalRepairs {
+						// Do not let a rejected draft end the follow-through:
+						// the tool result already carries the reason, so force
+						// one corrective proposal turn.
+						proposalRepairs++
+						native.requireProposalOnly = true
+					} else {
+						result.Proposal = draft
+					}
 				}
 				native.addResult(index, call.Name, resp, ok)
 				continue
@@ -444,7 +466,15 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 				}
 				draft, resp, ok := handleSentinelNetworkIntentToolCall(schema, compiled, call.Arguments)
 				if draft != nil {
-					result.Proposal = draft
+					if draft.BlockedReason != "" && sentinelIsFollowThroughSource(caseItem.Source) && proposalRepairs < maxProposalRepairs {
+						// Do not let a rejected draft end the follow-through:
+						// the tool result already carries the reason, so force
+						// one corrective proposal turn.
+						proposalRepairs++
+						native.requireProposalOnly = true
+					} else {
+						result.Proposal = draft
+					}
 				}
 				native.addResult(index, call.Name, resp, ok)
 				continue

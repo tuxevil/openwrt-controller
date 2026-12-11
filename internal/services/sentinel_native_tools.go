@@ -160,8 +160,8 @@ func sentinelProposeConfigChangeSpec() map[string]any {
 					},
 					"health_checks": map[string]any{
 						"type":        "array",
-						"description": "Optional post-change verification checks",
-						"items":       map[string]any{"type": "string"},
+						"description": "Optional post-change reachability targets: IPv4/IPv6 addresses or DNS hostnames to ping after the change (for example \"10.128.128.1\" or \"one.one.one.one\"). Never put metric names such as load_avg or incident_count here; describe expected metric outcomes in summary instead.",
+						"items":       map[string]any{"type": "string", "maxLength": 253},
 					},
 				},
 			},
@@ -188,6 +188,27 @@ func sentinelQueryAllowsProposalTool(class SentinelReasoningClass, query string)
 	return false
 }
 
+// sentinelSanitizeHealthChecks keeps only entries that are valid
+// post-change reachability targets. health_checks is an optional
+// field, so a model that misreads it as "metrics to watch" (observed
+// live: ["load_avg","incident_count_24h"]) must not lose the whole
+// draft to a validation error. The ignored entries are reported back
+// in the tool result so the model can correct itself on later turns.
+func sentinelSanitizeHealthChecks(checks []string) (kept, ignored []string) {
+	for _, check := range checks {
+		trimmed := strings.TrimSpace(check)
+		if trimmed == "" {
+			continue
+		}
+		if _, err := ValidateHealthTargets([]string{trimmed}); err != nil {
+			ignored = append(ignored, trimmed)
+			continue
+		}
+		kept = append(kept, trimmed)
+	}
+	return kept, ignored
+}
+
 func handleSentinelProposalToolCall(schema string, compiled SentinelCompiledContext, rawArgs json.RawMessage) (*SentinelProposalDraft, string, bool) {
 	var draft SentinelProposalDraft
 	dec := json.NewDecoder(bytes.NewReader(rawArgs))
@@ -200,26 +221,31 @@ func handleSentinelProposalToolCall(schema string, compiled SentinelCompiledCont
 		})
 		return nil, string(resp), false
 	}
+	kept, ignored := sentinelSanitizeHealthChecks(draft.HealthChecks)
+	draft.HealthChecks = kept
 	draft.BlockedReason = ""
 	if err := validateSentinelProposal(&draft); err != nil {
 		draft.BlockedReason = err.Error()
 	} else if err := sentinelCaseAllowsProposal(schema, compiled, &draft); err != nil {
 		draft.BlockedReason = err.Error()
 	}
+	note := map[string]any{}
+	if len(ignored) > 0 {
+		note["ignored_health_checks"] = ignored
+		note["ignored_health_checks_hint"] = "health_checks must be reachability targets (IP address or hostname). The listed entries were not reachability targets and were ignored."
+	}
 	if draft.BlockedReason != "" {
-		resp, _ := json.Marshal(map[string]any{
-			"status":         "blocked",
-			"blocked_reason": draft.BlockedReason,
-			"executed":       false,
-		})
+		note["status"] = "blocked"
+		note["blocked_reason"] = draft.BlockedReason
+		note["executed"] = false
+		resp, _ := json.Marshal(note)
 		return &draft, string(resp), false
 	}
-	resp, _ := json.Marshal(map[string]any{
-		"status":    "draft_recorded_pending_approval",
-		"device_id": draft.DeviceID,
-		"config":    draft.Config,
-		"executed":  false,
-	})
+	note["status"] = "draft_recorded_pending_approval"
+	note["device_id"] = draft.DeviceID
+	note["config"] = draft.Config
+	note["executed"] = false
+	resp, _ := json.Marshal(note)
 	return &draft, string(resp), true
 }
 

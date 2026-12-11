@@ -207,6 +207,43 @@ func TestSentinelNativeProposalToolDraftValidation(t *testing.T) {
 		}
 	})
 
+	t.Run("ignores metric names in optional health_checks", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"summary": "Disable SQM debug logging",
+			"device_id": "ap-lab",
+			"config": "sqm",
+			"commands": [{"action":"set","config":"sqm","section":"eth1","option":"verbosity","value":"0"}],
+			"health_checks": ["load_avg", "incident_count_24h"]
+		}`)
+		draft, toolResp, ok := handleSentinelProposalToolCall("tenant_lab", compiled, raw)
+		if !ok || draft == nil || draft.BlockedReason != "" {
+			t.Fatalf("metric-named health checks must not block the draft: ok=%t draft=%+v resp=%s", ok, draft, toolResp)
+		}
+		if len(draft.HealthChecks) != 0 {
+			t.Fatalf("metric-named health checks were kept: %v", draft.HealthChecks)
+		}
+		if !strings.Contains(toolResp, "ignored_health_checks") || !strings.Contains(toolResp, "load_avg") {
+			t.Fatalf("tool response must report ignored health checks: %s", toolResp)
+		}
+	})
+
+	t.Run("keeps reachability health targets", func(t *testing.T) {
+		raw := json.RawMessage(`{
+			"summary": "Disable SQM debug logging",
+			"device_id": "ap-lab",
+			"config": "sqm",
+			"commands": [{"action":"set","config":"sqm","section":"eth1","option":"verbosity","value":"0"}],
+			"health_checks": ["10.128.128.1", "one.one.one.one"]
+		}`)
+		draft, _, ok := handleSentinelProposalToolCall("tenant_lab", compiled, raw)
+		if !ok || draft == nil {
+			t.Fatalf("reachability targets must validate: ok=%t draft=%+v", ok, draft)
+		}
+		if len(draft.HealthChecks) != 2 {
+			t.Fatalf("reachability targets were dropped: %v", draft.HealthChecks)
+		}
+	})
+
 	t.Run("blocks out-of-scope device", func(t *testing.T) {
 		raw := json.RawMessage(`{
 			"summary": "Touch other AP",
