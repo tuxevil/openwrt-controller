@@ -165,6 +165,29 @@ func sentinelFollowThroughLimits(getenv func(string) string, source string, maxR
 	return maxRounds, toolLimit, contextBudget
 }
 
+func sentinelIsProposalToolName(name string) bool {
+	switch name {
+	case sentinelProposeConfigChangeTool, sentinelProposeOperationalActionTool, sentinelProposeNetworkIntentTool:
+		return true
+	default:
+		return false
+	}
+}
+
+// sentinelNativeRemaining computes the tool budget handed to the
+// native conversation for the next turn. Once read budgets are
+// exhausted it still reserves exactly one call for a proposal when
+// proposals are allowed and none exists yet — otherwise the
+// proposal nudge can never be answered (tool_choice=none at
+// remaining<=0) and investigations die with evidence but no draft.
+func sentinelNativeRemaining(toolLimit, toolCalls int, allowProposal, hasProposal bool) int {
+	remaining := toolLimit - toolCalls
+	if remaining <= 0 && allowProposal && !hasProposal {
+		return 1
+	}
+	return remaining
+}
+
 func sentinelSolutionFollowThroughEnabled(getenv func(string) string) bool {
 	if getenv == nil {
 		getenv = os.Getenv

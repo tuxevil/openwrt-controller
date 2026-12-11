@@ -319,7 +319,7 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 		var tokens int
 		var err error
 		if native != nil {
-			envelope, model, tokens, err = native.next(ctx, modelToolLimit-modelToolCalls)
+			envelope, model, tokens, err = native.next(ctx, sentinelNativeRemaining(modelToolLimit, modelToolCalls, native.allowProposal, result.Proposal != nil))
 		} else {
 			var content string
 			var execution SentinelModelExecution
@@ -393,7 +393,7 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 			prompt.WriteString(fmt.Sprintf("\nTOOL %s %s: %s", toolName, status, err))
 		}
 		for index, call := range envelope.ToolCalls {
-			if modelToolCalls >= modelToolLimit {
+			if modelToolCalls >= modelToolLimit && !sentinelIsProposalToolName(call.Name) {
 				prompt.WriteString("\nTOOL LIMIT: stop requesting tools and summarize the available evidence.")
 				break
 			}
@@ -499,7 +499,9 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 	if modelToolCalls >= modelToolLimit {
 		result.StopReason = "tool_limit"
 	}
-	result.Proposal = nil
+	// A typed proposal draft produced before the limit is preserved:
+	// it is approval-gated downstream, and discarding it would lose
+	// the one concrete outcome the investigation exists to produce.
 	if result.Answer == "" {
 		result.Answer = "Investigation reached its tool or round limit. Review the collected evidence and continue the Case for deeper analysis."
 	}

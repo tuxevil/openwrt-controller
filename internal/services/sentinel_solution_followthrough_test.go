@@ -159,6 +159,32 @@ func TestSentinelFollowThroughLimits(t *testing.T) {
 	}
 }
 
+func TestSentinelNativeRemainingReservesProposalCall(t *testing.T) {
+	if got := sentinelNativeRemaining(6, 2, true, false); got != 4 {
+		t.Fatalf("remaining with budget left = %d, want 4", got)
+	}
+	if got := sentinelNativeRemaining(6, 6, true, false); got != 1 {
+		t.Fatalf("exhausted with proposal allowed = %d, want reserved 1", got)
+	}
+	if got := sentinelNativeRemaining(6, 9, true, false); got != 1 {
+		t.Fatalf("overdrawn with proposal allowed = %d, want reserved 1", got)
+	}
+	if got := sentinelNativeRemaining(6, 6, true, true); got != 0 {
+		t.Fatalf("proposal already exists = %d, want 0", got)
+	}
+	if got := sentinelNativeRemaining(6, 6, false, false); got != 0 {
+		t.Fatalf("proposals disabled = %d, want 0", got)
+	}
+	for _, name := range []string{sentinelProposeConfigChangeTool, sentinelProposeOperationalActionTool, sentinelProposeNetworkIntentTool} {
+		if !sentinelIsProposalToolName(name) {
+			t.Fatalf("%s must be a proposal tool", name)
+		}
+	}
+	if sentinelIsProposalToolName("get_device_status") {
+		t.Fatal("read tools must not be treated as proposals")
+	}
+}
+
 func TestSentinelFollowThroughSourcesNeverChain(t *testing.T) {
 	if !sentinelIsFollowThroughSource(sentinelSolutionFollowThroughSource) {
 		t.Fatal("solution source must be recognized")
