@@ -967,7 +967,10 @@ onUnmounted(() => {
 }
 .quick-prompt:hover:not(:disabled) { border-color: rgba(0, 240, 255, 0.5); color: #fff; }
 
-.msg { max-width: 52rem; margin: 0 auto 1.15rem; }
+/* Chat uses the full width of the center column: operator and
+   Sentinel messages stretch edge to edge (tables and long evidence
+   lines benefit), with only the scroll container padding as margin. */
+.msg { margin: 0 0 1.15rem; }
 .msg-head { display: flex; align-items: center; gap: 0.7rem; margin-bottom: 0.35rem; font-size: 0.68rem; letter-spacing: 0.14em; }
 .msg-who { font-weight: 700; }
 .msg.user .msg-who { color: #00ff41; }
@@ -990,7 +993,7 @@ onUnmounted(() => {
 }
 .cursor-blink { color: #00f0ff; animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
-.chat-error { max-width: 52rem; margin: 0 auto 1rem; color: #fda4af; border: 1px solid rgba(253, 164, 175, 0.4); padding: 0.6rem 0.8rem; font-size: 0.8rem; }
+.chat-error { margin: 0 0 1rem; color: #fda4af; border: 1px solid rgba(253, 164, 175, 0.4); padding: 0.6rem 0.8rem; font-size: 0.8rem; }
 
 /* composer */
 .composer {
