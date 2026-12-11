@@ -201,10 +201,24 @@ func sentinelSolutionFollowThroughEligible(getenv func(string) string, source, s
 		return false
 	}
 	answer = strings.TrimSpace(answer)
-	if answer == "" || sentinelLooksLikeRefusal(answer) {
+	if answer == "" || sentinelAnswerLooksLikeRefusal(answer) {
 		return false
 	}
 	return true
+}
+
+// sentinelAnswerLooksLikeRefusal limits refusal detection to short
+// answers that are essentially a refusal. Long diagnostic answers
+// routinely contain phrases like "no puedo confirmar X" — those are
+// problem-only conclusions that SHOULD trigger follow-through, not
+// refusals (observed live: a HIGH case answer was suppressed by the
+// substring "no puedo" inside "no puedo confirmar").
+func sentinelAnswerLooksLikeRefusal(answer string) bool {
+	trimmed := strings.TrimSpace(answer)
+	if len([]rune(trimmed)) > 280 {
+		return false
+	}
+	return sentinelLooksLikeRefusal(trimmed)
 }
 
 func sentinelVerificationFollowThroughEligible(getenv func(string) string, outcome string) bool {

@@ -32,6 +32,7 @@ func TestSentinelSolutionFollowThroughEligible(t *testing.T) {
 		{name: "follow-up source never chains", getenv: on, source: sentinelSolutionFollowThroughSource, severity: "HIGH", answer: answer, want: false},
 		{name: "verification source never chains", getenv: on, source: sentinelVerificationFollowThroughSrc, severity: "HIGH", answer: answer, want: false},
 		{name: "refusal answer no follow-up", getenv: on, source: "incident", severity: "HIGH", answer: "No puedo ejecutar esa acción.", want: false},
+		{name: "long answer mentioning no puedo confirmar still queues", getenv: on, source: "incident", severity: "HIGH", answer: strings.Repeat("El estado del enlace es degradado y no puedo confirmar la causa raiz sin mas mediciones. ", 6), want: true},
 		{name: "empty answer no follow-up", getenv: on, source: "incident", severity: "HIGH", answer: "  ", want: false},
 		{name: "unknown severity no follow-up", getenv: on, source: "incident", severity: "SEVERE-ish", answer: answer, want: false},
 		{name: "kill switch off", getenv: off, source: "incident", severity: "HIGH", answer: answer, want: false},
