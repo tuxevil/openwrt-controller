@@ -134,8 +134,8 @@ func TestSentinelNativeRequestTimeout(t *testing.T) {
 func TestSentinelFollowThroughLimits(t *testing.T) {
 	getenv := envFromMap(map[string]string{})
 	rounds, tools, budget := sentinelFollowThroughLimits(getenv, sentinelSolutionFollowThroughSource, sentinelMaxRounds, sentinelMaxToolCalls, 65536)
-	if rounds != 4 || tools != 6 || budget != 24576 {
-		t.Fatalf("follow-through limits = rounds=%d tools=%d budget=%d, want 4/6/24576", rounds, tools, budget)
+	if rounds != sentinelMaxRounds || tools != 8 || budget != 24576 {
+		t.Fatalf("follow-through limits = rounds=%d tools=%d budget=%d, want sentinelMaxRounds/8/24576", rounds, tools, budget)
 	}
 	// Non-follow-through sources keep global bounds untouched.
 	rounds, tools, budget = sentinelFollowThroughLimits(getenv, "incident", sentinelMaxRounds, sentinelMaxToolCalls, 65536)

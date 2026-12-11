@@ -110,7 +110,7 @@ func sentinelFollowThroughMaxRounds(getenv func(string) string) int {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	maxRounds := 4
+	maxRounds := sentinelMaxRounds
 	if raw := strings.TrimSpace(getenv("SENTINEL_FOLLOWTHROUGH_MAX_ROUNDS")); raw != "" {
 		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
 			maxRounds = parsed
@@ -129,7 +129,7 @@ func sentinelFollowThroughToolLimit(getenv func(string) string) int {
 	if getenv == nil {
 		getenv = os.Getenv
 	}
-	limit := 6
+	limit := 8
 	if raw := strings.TrimSpace(getenv("SENTINEL_FOLLOWTHROUGH_TOOL_LIMIT")); raw != "" {
 		if parsed, err := strconv.Atoi(raw); err == nil && parsed > 0 {
 			limit = parsed

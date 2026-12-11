@@ -184,7 +184,7 @@ func isSentinelExplicitProposalQuery(normalized string) bool {
 }
 
 func sentinelShouldNudgeForEvidence(query string, evidenceCount, modelToolCalls int, alreadyNudged bool, replyMessage string) (bool, string) {
-	if alreadyNudged || modelToolCalls > 0 || sentinelLooksLikeRefusal(replyMessage) {
+	if alreadyNudged || modelToolCalls > 0 || sentinelAnswerLooksLikeRefusal(replyMessage) {
 		return false, ""
 	}
 	normalized := normalizeSentinelQuery(query)
@@ -198,7 +198,7 @@ func sentinelShouldNudgeForEvidence(query string, evidenceCount, modelToolCalls 
 }
 
 func sentinelShouldNudgeForProposal(query string, allowProposal, hasProposal, alreadyNudged bool, replyMessage string) (bool, string) {
-	if !allowProposal || hasProposal || alreadyNudged || sentinelLooksLikeRefusal(replyMessage) {
+	if !allowProposal || hasProposal || alreadyNudged || sentinelAnswerLooksLikeRefusal(replyMessage) {
 		return false, ""
 	}
 	if isSentinelExplicitProposalQuery(normalizeSentinelQuery(query)) {
