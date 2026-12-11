@@ -1,6 +1,6 @@
 <template>
   <div
-    v-if="items.length || permissionState === 'default'"
+    v-if="(items.length || permissionState === 'default') && !onSentinelConsole"
     class="fixed bottom-4 right-4 z-[70] w-[min(22rem,calc(100vw-2rem))] space-y-2 font-mono"
     role="status"
     aria-live="polite"
@@ -44,7 +44,8 @@
 
 <script setup>
 import { onMounted, onUnmounted, ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
+import { computed } from 'vue'
 import api from '../services/api'
 import {
   browserNotificationSupport,
@@ -53,6 +54,10 @@ import {
 } from '../services/sentinelNotifications.js'
 
 const router = useRouter()
+const route = useRoute()
+// The Sentinel Operator Console has its own alerts widget; the floating
+// inbox would duplicate it there. Browser OS notifications still fire.
+const onSentinelConsole = computed(() => route?.path === '/global/sentinel')
 const items = ref([])
 const permissionState = ref(browserNotificationSupport())
 const seenIds = new Set()

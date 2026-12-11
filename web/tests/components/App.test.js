@@ -20,7 +20,7 @@ describe('App unified NERVE_CENTER shell', () => {
     localStorage.setItem('role', 'ADMIN')
     vi.spyOn(api, 'getGlobalHealth').mockResolvedValue({ data: { health: 98 } })
     vi.spyOn(api, 'getSites').mockResolvedValue({ data: { data: MOCK_SITES } })
-    await router.push('/global/sentinel')
+    await router.push('/global')
     await router.isReady()
   })
 
@@ -112,6 +112,21 @@ describe('App unified NERVE_CENTER shell', () => {
 
     await wrapper.get('[data-testid="sidebar-collapse-btn"]').trigger('click')
     expect(localStorage.getItem('nc_sidebar_collapsed')).toBe('false')
+
+    wrapper.unmount()
+  })
+
+  it('opens the Sentinel console fullscreen without shell navigation chrome', async () => {
+    await router.push('/global/sentinel')
+    await router.isReady()
+
+    const wrapper = mountApp()
+    await flushPromises()
+
+    expect(router.currentRoute.value.meta.fullscreen).toBe(true)
+    expect(wrapper.find('[data-testid="nav-sidebar"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="mobile-bottom-nav"]').exists()).toBe(false)
+    expect(wrapper.find('[data-testid="sentinel-chat-launcher"]').exists()).toBe(false)
 
     wrapper.unmount()
   })

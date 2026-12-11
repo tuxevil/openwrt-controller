@@ -26,6 +26,10 @@ const auth = useAuthStore()
 
 const isStandalone = computed(() => isStandaloneRoute(route) || !auth.isAuthenticated)
 
+// Fullscreen operator surfaces (Sentinel Operator Console): the view
+// owns the whole viewport like a TUI, without the navigation shell.
+const isFullscreen = computed(() => route.meta?.fullscreen === true && auth.isAuthenticated && !isStandaloneRoute(route))
+
 const activeSiteId = computed(() => {
   const param = route.params?.site_id
   if (typeof param === 'string' && param) return param
@@ -169,6 +173,12 @@ onUnmounted(() => {
   <!-- Standalone / Public Views (Login, Public Surveyor PWA) -->
   <div v-if="isStandalone" class="min-h-screen w-full bg-vantablack text-gray-100 font-mono">
     <router-view />
+  </div>
+
+  <!-- Fullscreen Operator Console (Sentinel): own viewport, no shell chrome -->
+  <div v-else-if="isFullscreen" class="h-[100dvh] w-full overflow-hidden bg-vantablack text-gray-100 font-mono">
+    <router-view />
+    <SentinelNotificationWatcher />
   </div>
 
   <!-- Authenticated Unified NERVE_CENTER Shell -->

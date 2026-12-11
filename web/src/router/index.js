@@ -16,7 +16,7 @@ import GlobalSettings from '../views/GlobalSettings.vue'
 import Login from '../views/Login.vue'
 import AgentMgmt from '../views/AgentMgmt.vue'
 import VPNMatrix from '../views/VPNMatrix.vue'
-import SecurityMatrix from '../views/SecurityMatrix.vue'
+import SentinelConsole from '../views/SentinelConsole.vue'
 import BandwidthSentry from '../views/BandwidthSentry.vue'
 import IdentityMatrix from '../views/IdentityMatrix.vue'
 import EdgeNexus from '../views/EdgeNexus.vue'
@@ -184,7 +184,8 @@ const router = createRouter({
     {
       path: '/global/sentinel',
       name: 'global-sentinel',
-      component: SecurityMatrix
+      component: SentinelConsole,
+      meta: { fullscreen: true }
     },
     {
       path: '/global/settings',
