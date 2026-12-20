@@ -281,6 +281,10 @@ func NewSentinelMCPHandler(identitiesPath string) http.Handler {
 		if descriptor.SideEffectClass != services.SentinelToolSideEffectNone {
 			continue
 		}
+		if descriptor.Name == "delegate_to_agent" {
+			// Prevent cross-agent delegation loops via MCP.
+			continue
+		}
 		toolName := descriptor.Name
 		server.AddTool(&mcp.Tool{
 			Name:        toolName,

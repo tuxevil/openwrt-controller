@@ -10,6 +10,7 @@ import (
 func TestSentinelToolRegistryContainsOnlyPhaseOneReadTools(t *testing.T) {
 	descriptors := SentinelToolDescriptors()
 	want := []string{
+		"delegate_to_agent",
 		"dns_lookup",
 		"get_adguard_querylog",
 		"get_adguard_stats",

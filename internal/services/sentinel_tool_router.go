@@ -161,6 +161,14 @@ func selectSentinelNativeTools(query string, item SentinelCase, trustedSkillTool
 		add("get_topology", "get_topology_path", "get_recent_changes", "get_device_drift", "get_config_backup_diff", "query_telemetry_history", "get_notes", "search_logs")
 	}
 
+	// 10. External A2A agent delegation (only when operator configured peers).
+	if isSentinelA2AClientConfigured() && sentinelNormalizedContainsAnyTerm(normalized, []string{
+		"a2a", "agente", "agentes", "agent", "agents", "openclaw", "hermes", "delegar", "delega", "delegate", "consulta", "preguntale", "ask",
+	}) {
+		matchedDomain = true
+		add("delegate_to_agent")
+	}
+
 	// Balanced fallback when no specialized domain matched.
 	if !matchedDomain {
 		add("get_site_clients", "get_wan_health", "get_bandwidth_stats", "get_rf_spectrum", "get_firewall_summary", "search_logs", "get_topology")

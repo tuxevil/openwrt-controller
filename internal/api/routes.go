@@ -63,7 +63,11 @@ func SetupRoutes() *http.ServeMux {
 	mux.HandleFunc("GET /api/global/settings", middleware.WithAuth(handlers.GetPlatformSettingsHandler))
 	mux.HandleFunc("POST /api/global/settings", middleware.WithAuth(handlers.UpdatePlatformSettingsHandler))
 	mux.HandleFunc("POST /api/chatops/query", middleware.WithAuth(handlers.ChatOpsQueryHandler))
-	mux.Handle("/api/sentinel/mcp", handlers.NewSentinelMCPHandler(os.Getenv("SENTINEL_MCP_IDENTITIES_FILE")))
+	sentinelMCPIdentities := os.Getenv("SENTINEL_MCP_IDENTITIES_FILE")
+	mux.Handle("/api/sentinel/mcp", handlers.NewSentinelMCPHandler(sentinelMCPIdentities))
+	mux.Handle("/.well-known/agent-card.json", handlers.NewSentinelA2AAgentCardHandler(sentinelMCPIdentities))
+	mux.Handle("/.well-known/agent.json", handlers.NewSentinelA2AAgentCardHandler(sentinelMCPIdentities))
+	mux.Handle("/api/sentinel/a2a", handlers.NewSentinelA2AHandler(sentinelMCPIdentities, nil))
 	// ── SENTINEL AI operator ────────────────────────────────────────────────
 	mux.HandleFunc("GET /api/sentinel/conversations", middleware.WithAuth(handlers.ListSentinelConversationsHandler))
 	mux.HandleFunc("POST /api/sentinel/conversations", middleware.WithAuth(handlers.CreateSentinelConversationHandler))
