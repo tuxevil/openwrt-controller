@@ -44,6 +44,20 @@ func TestRepairSentinelCurationTruncatedDropsPartialTail(t *testing.T) {
 	}
 }
 
+func TestRepairSentinelCurationUnknownFieldsSalvaged(t *testing.T) {
+	// Live failure mode (2026-12-24): the model adds annotation keys the
+	// strict envelope does not declare. The memories are otherwise valid
+	// and must be salvaged, not dropped by truncation cuts.
+	raw := `{"memories":[{"statement":"real memory","statement_confidence_note":null,"confidence":0.8,"ttl_hours":168,"evidence_ids":["ev-1"],"skills_needed":["x"]}],"skills":[]}`
+	var envelope sentinelCurationEnvelope
+	if err := repairAndDecodeSentinelCuration(raw, &envelope); err != nil {
+		t.Fatal(err)
+	}
+	if len(envelope.Memories) != 1 || envelope.Memories[0].Statement != "real memory" {
+		t.Fatalf("unknown-field memories must be salvaged: %+v", envelope.Memories)
+	}
+}
+
 func TestRepairSentinelCurationIrreparableIsPermanent(t *testing.T) {
 	var envelope sentinelCurationEnvelope
 	err := repairAndDecodeSentinelCuration("not json at all {{{", &envelope)

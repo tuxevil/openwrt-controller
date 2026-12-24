@@ -1,6 +1,7 @@
 package services
 
 import (
+	"encoding/json"
 	"errors"
 	"strings"
 )
@@ -31,32 +32,61 @@ func repairAndDecodeSentinelCuration(raw string, dst *sentinelCurationEnvelope) 
 	if candidate == "" {
 		return errSentinelCurationUnparseable
 	}
-	if err := decodeStrictJSON([]byte(candidate), dst); err == nil {
-		sanitizeSentinelCurationEnvelope(dst)
-		return nil
-	}
 	repaired := stripSentinelTrailingCommas(candidate)
-	if err := decodeStrictJSON([]byte(repaired), dst); err == nil {
-		sanitizeSentinelCurationEnvelope(dst)
-		return nil
+	// Each attempt decodes into a FRESH envelope: reusing dst would let
+	// fields absent from a truncated candidate inherit values from a
+	// previous fuller attempt.
+	attempts := []struct {
+		text    string
+		lenient bool
+	}{
+		{candidate, false},
+		{repaired, false},
+		// Lenient pass: the model sometimes adds annotation keys the strict
+		// envelope does not declare (e.g. "skills_needed"). Downstream
+		// candidate creation still validates evidence IDs and limits.
+		{repaired, true},
+		{closeSentinelTruncatedJSON(repaired), true},
+		{closeSentinelTruncatedJSON(repaired), false},
 	}
-	// Truncation salvage: try closing the JSON as-is, then progressively
-	// cut back to each earlier element separator and close again.
-	if err := decodeStrictJSON([]byte(closeSentinelTruncatedJSON(repaired)), dst); err == nil {
-		sanitizeSentinelCurationEnvelope(dst)
-		return nil
+	for _, attempt := range attempts {
+		if envelope, ok := decodeSentinelCurationAttempt(attempt.text, attempt.lenient); ok {
+			*dst = *envelope
+			sanitizeSentinelCurationEnvelope(dst)
+			return nil
+		}
 	}
+	// Truncation salvage: progressively cut back to each earlier element
+	// separator and close again.
 	for _, cut := range sentinelLastCommaPositions(repaired) {
 		prefix := strings.TrimRight(repaired[:cut], " \t\r\n,")
 		if prefix == "" || prefix == "{" {
 			continue
 		}
-		if err := decodeStrictJSON([]byte(closeSentinelTruncatedJSON(prefix)), dst); err == nil {
-			sanitizeSentinelCurationEnvelope(dst)
-			return nil
+		closed := closeSentinelTruncatedJSON(prefix)
+		for _, lenient := range []bool{true, false} {
+			if envelope, ok := decodeSentinelCurationAttempt(closed, lenient); ok {
+				*dst = *envelope
+				sanitizeSentinelCurationEnvelope(dst)
+				return nil
+			}
 		}
 	}
 	return errSentinelCurationUnparseable
+}
+
+func decodeSentinelCurationAttempt(text string, lenient bool) (*sentinelCurationEnvelope, bool) {
+	var envelope sentinelCurationEnvelope
+	var err error
+	if lenient {
+		err = json.Unmarshal([]byte(text), &envelope)
+	} else {
+		err = decodeStrictJSON([]byte(text), &envelope)
+	}
+	if err != nil {
+		return nil, false
+	}
+	return &envelope, true
 }
 
 func sanitizeSentinelCurationEnvelope(envelope *sentinelCurationEnvelope) {
