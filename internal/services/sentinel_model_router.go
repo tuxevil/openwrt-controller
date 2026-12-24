@@ -188,10 +188,18 @@ func sentinelReasoningRouteChain(class SentinelReasoningClass) []SentinelReasoni
 }
 
 func completeSentinelReasoningContext(ctx context.Context, class SentinelReasoningClass, systemPrompt, userPrompt string, jsonMode bool) (string, SentinelModelExecution, int, error) {
-	return completeSentinelTextReasoning(ctx, class, systemPrompt, userPrompt, jsonMode, false)
+	return completeSentinelTextReasoning(ctx, class, systemPrompt, userPrompt, jsonMode, false, nil)
 }
 
-func completeSentinelTextReasoning(ctx context.Context, class SentinelReasoningClass, systemPrompt, userPrompt string, jsonMode, legacyOnly bool) (string, SentinelModelExecution, int, error) {
+// completeSentinelReasoningContextWithThinking is completeSentinelReasoningContext
+// with an optional per-call enable_thinking override (nil keeps the route value).
+// Used by the curation repair retry, which disables thinking to get a short,
+// schema-clean reply quickly.
+func completeSentinelReasoningContextWithThinking(ctx context.Context, class SentinelReasoningClass, systemPrompt, userPrompt string, jsonMode bool, thinking *bool) (string, SentinelModelExecution, int, error) {
+	return completeSentinelTextReasoning(ctx, class, systemPrompt, userPrompt, jsonMode, false, thinking)
+}
+
+func completeSentinelTextReasoning(ctx context.Context, class SentinelReasoningClass, systemPrompt, userPrompt string, jsonMode, legacyOnly bool, thinkingOverride *bool) (string, SentinelModelExecution, int, error) {
 	settings := database.GetPlatformSettings()
 	failures := make([]string, 0, 2)
 	for _, candidate := range sentinelReasoningRouteChain(class) {
@@ -206,7 +214,11 @@ func completeSentinelTextReasoning(ctx context.Context, class SentinelReasoningC
 		// Optional one-shot classes must not pollute the llama.cpp
 		// prompt cache; investigation classes participate in it.
 		cachePrompt := class != SentinelReasoningCuration && class != SentinelReasoningFrontierEscalation
-		content, model, tokens, err := completeAIEndpointContextWithCache(ctx, route.BaseURL, route.Model, route.APIKey, systemPrompt, userPrompt, jsonMode, route.EnableThinking, cachePrompt)
+		thinking := route.EnableThinking
+		if thinkingOverride != nil {
+			thinking = thinkingOverride
+		}
+		content, model, tokens, err := completeAIEndpointContextWithCache(ctx, route.BaseURL, route.Model, route.APIKey, systemPrompt, userPrompt, jsonMode, thinking, cachePrompt)
 		if err != nil {
 			failures = append(failures, fmt.Sprintf("%s: %v", candidate, err))
 			continue

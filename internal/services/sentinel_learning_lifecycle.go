@@ -548,12 +548,13 @@ Return ONLY one JSON object with exactly two arrays: "memories" and "skills".
 Each memory object MUST use ONLY these exact JSON keys: {"statement":"...","confidence":0.8,"ttl_hours":168,"evidence_ids":["..."],"counter_evidence_ids":[]}. Do not include any other keys.
 A skill has exactly: {"spec":{"schema_version":1,"name":"lowercase-id","description":"...","match":{"sources":[],"severities":[],"keywords":[]},"evidence_tools":[...]}}.
 Skills are declarative investigation recipes. evidence_tools may name only read-only tools already shown in controller context. Never emit shell, Python, Lua, Go, SQL, HTTP requests, UCI commands, command strings, code, policies, credentials, or execution instructions.
+Keep every statement and description short (at most 240 characters) and return at most 3 memories and 2 skills.
 Evidence IDs must come from CASE_CONTEXT_JSON evidence_references. If evidence is insufficient, return empty arrays.
 Your output creates untrusted CANDIDATE/DRAFT artifacts only; the controller independently validates replay/shadow thresholds before any learned artifact can affect investigations.`
 
 func importSentinelCurationCandidates(schema, taskID, caseID, raw string) error {
 	var envelope sentinelCurationEnvelope
-	if err := decodeStrictJSON([]byte(strings.TrimSpace(raw)), &envelope); err != nil {
+	if err := repairAndDecodeSentinelCuration(raw, &envelope); err != nil {
 		return fmt.Errorf("decode curation result: %w", err)
 	}
 	if len(envelope.Memories) > 5 || len(envelope.Skills) > 5 {

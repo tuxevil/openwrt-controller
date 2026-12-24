@@ -338,7 +338,7 @@ func runSentinelInvestigationForCaseWithCallbacks(parent context.Context, schema
 		} else {
 			var content string
 			var execution SentinelModelExecution
-			content, execution, tokens, err = completeSentinelTextReasoning(ctx, reasoningClass, sentinelAgentSystemPrompt, prompt.String(), false, true)
+			content, execution, tokens, err = completeSentinelTextReasoning(ctx, reasoningClass, sentinelAgentSystemPrompt, prompt.String(), false, true, nil)
 			model = execution.Model
 			if err == nil {
 				envelope, err = parseSentinelEnvelope(content)
