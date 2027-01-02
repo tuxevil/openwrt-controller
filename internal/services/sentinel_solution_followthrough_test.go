@@ -214,3 +214,12 @@ func TestSentinelFollowThroughSourcesNeverChain(t *testing.T) {
 		t.Fatal("regular sources must not be treated as follow-through")
 	}
 }
+
+func TestSentinelCaseIsClosedStatus(t *testing.T) {
+	if !sentinelCaseIsClosedStatus("RESOLVED") || !sentinelCaseIsClosedStatus("resolved") || !sentinelCaseIsClosedStatus("CLOSED") {
+		t.Fatal("expected RESOLVED and CLOSED to be treated as closed")
+	}
+	if sentinelCaseIsClosedStatus("OPEN") || sentinelCaseIsClosedStatus("INVESTIGATING") || sentinelCaseIsClosedStatus("") {
+		t.Fatal("expected OPEN/INVESTIGATING/empty not to be treated as closed")
+	}
+}

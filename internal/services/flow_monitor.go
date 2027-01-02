@@ -101,6 +101,11 @@ func processFlowSense(schema, siteID, deviceID string, rawFlows []interface{}, c
 
 	var enriched []FlowEntry
 	var suspicious []FlowEntry
+	var ignoreRules []SentinelIgnoreRule
+	if schema != "" && database.DB != nil {
+		ignoreRules, _ = ListSentinelIgnoreRules(schema, "flow_sense", true)
+	}
+	now := time.Now().UTC()
 
 	for _, raw := range rawFlows {
 		m, ok := raw.(map[string]interface{})
@@ -132,9 +137,27 @@ func processFlowSense(schema, siteID, deviceID string, rawFlows []interface{}, c
 		isFlagged, reason := classifySuspiciousFlow(entry)
 
 		if isFlagged {
-			entry.Flagged = true
-			entry.Reason = reason
-			suspicious = append(suspicious, entry)
+			ignored := false
+			match := SentinelIgnoreMatch{
+				Source:    "flow_sense",
+				SiteID:    siteID,
+				DeviceID:  deviceID,
+				MatchType: FlowReasonType(reason),
+				SrcIP:     entry.SampleSrc,
+				DstIP:     entry.Dst,
+				DstPort:   entry.Dport,
+			}
+			for _, rule := range ignoreRules {
+				if MatchesSentinelIgnoreRule(rule, match, now) {
+					ignored = true
+					break
+				}
+			}
+			if !ignored {
+				entry.Flagged = true
+				entry.Reason = reason
+				suspicious = append(suspicious, entry)
+			}
 		}
 
 		enriched = append(enriched, entry)

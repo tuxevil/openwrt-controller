@@ -4,8 +4,10 @@ import (
 	"encoding/json"
 	"net/http"
 	"strings"
+	"time"
 
 	"openwrt-controller/internal/database"
+	"openwrt-controller/internal/services"
 )
 
 // knownBadPorts are ports we flag as suspicious in the UI
@@ -79,6 +81,8 @@ func GetSiteFlowSenseHandler(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var result []DeviceFlows
+	ignoreRules, _ := services.ListSentinelIgnoreRules(sentinelSchemaFromRequest(r), "flow_sense", true)
+	now := time.Now().UTC()
 
 	for _, dev := range rawDevices {
 		namePtr := &dev.name
@@ -137,6 +141,24 @@ func GetSiteFlowSenseHandler(w http.ResponseWriter, r *http.Request) {
 				} else if conns > 50 && !standardPorts[dport] {
 					flagged = true
 					reason = "HIGH_CONN_COUNT_NON_STD_PORT"
+				}
+				if flagged && len(ignoreRules) > 0 {
+					match := services.SentinelIgnoreMatch{
+						Source:    "flow_sense",
+						SiteID:    siteID,
+						DeviceID:  dev.id,
+						MatchType: services.FlowReasonType(reason),
+						SrcIP:     sampleSrc,
+						DstIP:     dst,
+						DstPort:   dport,
+					}
+					for _, rule := range ignoreRules {
+						if services.MatchesSentinelIgnoreRule(rule, match, now) {
+							flagged = false
+							reason = ""
+							break
+						}
+					}
 				}
 			}
 

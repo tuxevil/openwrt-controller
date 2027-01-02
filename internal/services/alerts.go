@@ -115,6 +115,15 @@ func checkDownNodes() {
 }
 
 func OpenIncident(schema, incidentType, deviceID, siteID, severity string) {
+	if IsSentinelEventIgnored(schema, SentinelIgnoreMatch{
+		Source:    "incident",
+		SiteID:    siteID,
+		DeviceID:  deviceID,
+		MatchType: incidentType,
+	}) {
+		return
+	}
+
 	// Idempotent: check if OPEN exists
 	var existingID string
 	err := database.DB.QueryRow(fmt.Sprintf(`

@@ -245,6 +245,15 @@ func sentinelSolutionFollowThroughEligible(getenv func(string) string, source, s
 	return true
 }
 
+func sentinelCaseIsClosedStatus(status string) bool {
+	switch strings.ToUpper(strings.TrimSpace(status)) {
+	case "RESOLVED", "CLOSED":
+		return true
+	default:
+		return false
+	}
+}
+
 // sentinelAnswerLooksLikeRefusal limits refusal detection to short
 // answers that are essentially a refusal. Long diagnostic answers
 // routinely contain phrases like "no puedo confirmar X" — those are
@@ -308,7 +317,14 @@ func maybeQueueSentinelSolutionFollowThrough(schema string, origin SentinelCase,
 	if database.DB == nil {
 		return false
 	}
+	if sentinelCaseIsClosedStatus(origin.Status) {
+		return false
+	}
 	if !sentinelSolutionFollowThroughEligible(os.Getenv, origin.Source, origin.Severity, result.Answer, hasProposal) {
+		return false
+	}
+	if current, err := GetSentinelCase(schema, origin.ID); err == nil && sentinelCaseIsClosedStatus(current.Status) {
+		log.Printf("[SENTINEL_FOLLOWTHROUGH] skipping origin_case=%s because status=%s", origin.ID, current.Status)
 		return false
 	}
 	title := fmt.Sprintf("Solución pendiente para el caso %s: %s", origin.ID, sentinelTruncateForFollowThrough(origin.Title, 90))

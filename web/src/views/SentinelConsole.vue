@@ -336,6 +336,60 @@
           </ul>
         </section>
 
+        <!-- Ignore Rules -->
+        <section class="widget" data-testid="ignore-rules-widget">
+          <div class="widget-head">
+            <strong>Reglas de exclusión</strong>
+            <span class="count-badge">{{ activeIgnoreRuleCount }}</span>
+          </div>
+          <form class="note-form" @submit.prevent="createIgnoreRule">
+            <select v-model="ignoreRuleForm.source" aria-label="Origen de la alerta">
+              <option value="flow_sense">flow_sense (P2P / flujos)</option>
+              <option value="incident">incident (CPU / señal / nodo)</option>
+              <option value="log_anomaly">log_anomaly (logs)</option>
+              <option value="brute_force">brute_force (SSH)</option>
+              <option value="*">* (cualquier origen)</option>
+            </select>
+            <input v-model="ignoreRuleForm.match_type" placeholder="Tipo (ej. SUSPECTED_P2P, CPU_OVERLOAD)" aria-label="Tipo de alerta o razón">
+            <input v-model="ignoreRuleForm.src_ip" placeholder="IP origen / cliente (ej. 192.168.1.50)" aria-label="IP origen opcional">
+            <input v-model="ignoreRuleForm.device_id" placeholder="device_id router (opcional)" aria-label="Device id opcional">
+            <div class="rule-inline-row">
+              <input v-model.number="ignoreRuleForm.dst_port" type="number" min="0" max="65535" placeholder="Puerto dst (opcional)" aria-label="Puerto destino opcional">
+              <select v-model.number="ignoreRuleForm.expires_hours" aria-label="Duración">
+                <option :value="0">Permanente</option>
+                <option :value="24">24 horas</option>
+                <option :value="168">7 días</option>
+                <option :value="720">30 días</option>
+              </select>
+            </div>
+            <input v-model="ignoreRuleForm.reason" maxlength="500" placeholder="Motivo (ej. descargas propias)" aria-label="Motivo de la regla">
+            <button type="submit" class="mini-btn" :disabled="savingIgnoreRule">{{ savingIgnoreRule ? 'Guardando…' : '+ Agregar regla' }}</button>
+          </form>
+          <p v-if="ignoreRulesError" class="pane-error" role="alert">{{ ignoreRulesError }}</p>
+          <p v-else-if="!ignoreRules.length" class="pane-empty">Sin reglas de exclusión.</p>
+          <article v-for="rule in ignoreRules" :key="rule.id" class="note-card" :class="{ 'rule-disabled': !rule.enabled }">
+            <div class="notif-head">
+              <span class="sev">{{ rule.source }}</span>
+              <strong>{{ rule.match_type || 'cualquier tipo' }}</strong>
+              <span v-if="!rule.enabled" class="dim">(pausada)</span>
+            </div>
+            <p class="widget-note">
+              <span v-if="rule.src_ip">src={{ rule.src_ip }} · </span>
+              <span v-if="rule.device_id">dev={{ rule.device_id }} · </span>
+              <span v-if="rule.dst_ip">dst={{ rule.dst_ip }} · </span>
+              <span v-if="rule.dst_port">port={{ rule.dst_port }} · </span>
+              <span>{{ rule.expires_at ? `vence ${fmtDate(rule.expires_at)}` : 'permanente' }}</span>
+            </p>
+            <p v-if="rule.reason">{{ rule.reason }}</p>
+            <div class="notif-actions">
+              <button type="button" class="mini-btn" @click="toggleIgnoreRule(rule)">
+                {{ rule.enabled ? 'Pausar' : 'Activar' }}
+              </button>
+              <button type="button" class="mini-btn reject" @click="deleteIgnoreRule(rule)">Eliminar</button>
+            </div>
+          </article>
+        </section>
+
         <!-- Notes -->
         <section class="widget" data-testid="notes-widget">
           <div class="widget-head"><strong>Notas de infraestructura</strong></div>
@@ -442,6 +496,18 @@ const insights = ref([]);
 const healthReport = ref(null);
 const dailyReport = ref(null);
 const operatorNotes = ref([]);
+const ignoreRules = ref([]);
+const ignoreRulesError = ref('');
+const savingIgnoreRule = ref(false);
+const ignoreRuleForm = ref({
+  source: 'flow_sense',
+  match_type: 'SUSPECTED_P2P',
+  src_ip: '',
+  device_id: '',
+  dst_port: 0,
+  expires_hours: 0,
+  reason: '',
+});
 const widgetLoading = ref(false);
 const selectedCase = ref(null);
 const selectedInsight = ref(null);
@@ -457,6 +523,7 @@ let pollTimer = null;
 
 const investigatingCount = computed(() => cases.value.filter((c) => c.status === 'INVESTIGATING').length);
 const unreadCount = computed(() => notifications.value.filter((n) => !n.acknowledged_at).length);
+const activeIgnoreRuleCount = computed(() => ignoreRules.value.filter((r) => r.enabled).length);
 
 const renderMarkdown = (text) => (!text ? '' : DOMPurify.sanitize(marked.parse(text)));
 const shortId = (id) => (id ? String(id).slice(0, 8) : '');
@@ -653,10 +720,11 @@ function onComposerKeydown(event) {
 // ── widgets data ──
 async function fetchWidgets() {
   widgetLoading.value = true;
-  const [casesRes, proposalsRes, notesRes, notifRes, healthRes, dailyRes] = await Promise.allSettled([
+  const [casesRes, proposalsRes, notesRes, ignoreRes, notifRes, healthRes, dailyRes] = await Promise.allSettled([
     api.client.get('/sentinel/cases?limit=30', requestOptions),
     api.client.get('/sentinel/proposals?status=PENDING&limit=20', requestOptions),
     api.client.get('/sentinel/notes?limit=20', requestOptions),
+    api.client.get('/sentinel/ignore-rules', requestOptions),
     api.client.get(`/sentinel/notifications?unread=${showNotificationHistory.value ? 'false' : 'true'}&limit=20`, requestOptions),
     api.client.get('/sentinel/health-report', requestOptions),
     api.client.get('/sentinel/daily-report', requestOptions),
@@ -664,6 +732,12 @@ async function fetchWidgets() {
   if (casesRes.status === 'fulfilled') cases.value = casesRes.value.data.data || [];
   if (proposalsRes.status === 'fulfilled') proposals.value = proposalsRes.value.data.data || [];
   if (notesRes.status === 'fulfilled') operatorNotes.value = notesRes.value.data.data || [];
+  if (ignoreRes.status === 'fulfilled') {
+    ignoreRules.value = ignoreRes.value.data.data || [];
+    ignoreRulesError.value = '';
+  } else if (!lifetime.signal.aborted) {
+    ignoreRulesError.value = 'No se pudieron cargar las reglas de exclusión.';
+  }
   if (notifRes.status === 'fulfilled') {
     notifications.value = notifRes.value.data.data || [];
     notificationsError.value = '';
@@ -765,6 +839,59 @@ async function rejectProposal(proposal) {
     await fetchWidgets();
   } catch (e) {
     triggerError.value = e.response?.data?.error?.message || e.message;
+  }
+}
+
+// ── ignore rules ──
+async function createIgnoreRule() {
+  if (savingIgnoreRule.value) return;
+  savingIgnoreRule.value = true;
+  ignoreRulesError.value = '';
+  try {
+    await api.client.post('/sentinel/ignore-rules', {
+      source: ignoreRuleForm.value.source || 'flow_sense',
+      match_type: ignoreRuleForm.value.match_type.trim(),
+      src_ip: ignoreRuleForm.value.src_ip.trim(),
+      device_id: ignoreRuleForm.value.device_id.trim(),
+      dst_port: Number(ignoreRuleForm.value.dst_port) || 0,
+      expires_hours: Number(ignoreRuleForm.value.expires_hours) || 0,
+      reason: ignoreRuleForm.value.reason.trim(),
+    }, requestOptions);
+    ignoreRuleForm.value = {
+      source: 'flow_sense',
+      match_type: 'SUSPECTED_P2P',
+      src_ip: '',
+      device_id: '',
+      dst_port: 0,
+      expires_hours: 0,
+      reason: '',
+    };
+    await fetchWidgets();
+  } catch (e) {
+    ignoreRulesError.value = e.response?.data?.error?.message || e.message || 'No se pudo crear la regla.';
+  } finally {
+    savingIgnoreRule.value = false;
+  }
+}
+
+async function toggleIgnoreRule(rule) {
+  ignoreRulesError.value = '';
+  try {
+    await api.client.patch(`/sentinel/ignore-rules/${rule.id}`, { enabled: !rule.enabled }, requestOptions);
+    await fetchWidgets();
+  } catch (e) {
+    ignoreRulesError.value = e.response?.data?.error?.message || e.message || 'No se pudo actualizar la regla.';
+  }
+}
+
+async function deleteIgnoreRule(rule) {
+  if (!window.confirm('¿Eliminar esta regla de exclusión?')) return;
+  ignoreRulesError.value = '';
+  try {
+    await api.client.delete(`/sentinel/ignore-rules/${rule.id}`, requestOptions);
+    await fetchWidgets();
+  } catch (e) {
+    ignoreRulesError.value = e.response?.data?.error?.message || e.message || 'No se pudo eliminar la regla.';
   }
 }
 
@@ -1002,7 +1129,7 @@ onUnmounted(() => {
   border-top: 1px solid var(--line); background: var(--panel);
 }
 .composer-site { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.66rem; color: #94a3b8; letter-spacing: 0.1em; }
-.composer-site select, .note-form input, .note-form textarea, .num-input {
+.composer-site select, .note-form input, .note-form select, .note-form textarea, .num-input {
   background: rgba(0, 0, 0, 0.5); border: 1px solid var(--line-soft); color: #e2e8f0; font: inherit; font-size: 0.78rem; padding: 0.45rem 0.55rem;
 }
 .composer-input {
@@ -1051,6 +1178,8 @@ onUnmounted(() => {
 .mini-btn.reject { border-color: rgba(255, 92, 124, 0.55); color: #fda4af; }
 
 .proposal-card, .notif-card, .note-card { border: 1px solid var(--line-soft); background: rgba(0, 0, 0, 0.35); padding: 0.6rem; margin-top: 0.5rem; }
+.note-card.rule-disabled { opacity: 0.55; }
+.rule-inline-row { display: grid; grid-template-columns: 1fr 1fr; gap: 0.4rem; }
 .proposal-head, .notif-head { display: flex; gap: 0.45rem; align-items: baseline; flex-wrap: wrap; font-size: 0.74rem; }
 .proposal-summary, .notif-body, .note-card p { color: #cbd5e1; font-size: 0.76rem; line-height: 1.55; margin: 0.4rem 0; white-space: pre-wrap; }
 .proposal-actions, .notif-actions { display: flex; gap: 0.45rem; align-items: center; flex-wrap: wrap; margin-top: 0.5rem; font-size: 0.7rem; }

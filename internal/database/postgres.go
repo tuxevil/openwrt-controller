@@ -468,6 +468,24 @@ func createTenantTables(schema string) error {
 	);
 	CREATE INDEX IF NOT EXISTS idx_sentinel_notes_scope ON sentinel_notes(site_id, device_id, updated_at DESC);
 
+	CREATE TABLE IF NOT EXISTS sentinel_ignore_rules (
+		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+		site_id UUID REFERENCES sites(id) ON DELETE CASCADE,
+		device_id VARCHAR(50) REFERENCES devices(id) ON DELETE CASCADE,
+		source VARCHAR(64) NOT NULL DEFAULT '*',
+		match_type VARCHAR(64) NOT NULL DEFAULT '',
+		src_ip VARCHAR(64) NOT NULL DEFAULT '',
+		dst_ip VARCHAR(64) NOT NULL DEFAULT '',
+		dst_port INTEGER NOT NULL DEFAULT 0,
+		reason TEXT NOT NULL DEFAULT '',
+		enabled BOOLEAN NOT NULL DEFAULT TRUE,
+		created_by VARCHAR(100) NOT NULL DEFAULT '',
+		expires_at TIMESTAMP WITH TIME ZONE,
+		created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+		updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP
+	);
+	CREATE INDEX IF NOT EXISTS idx_sentinel_ignore_rules_active ON sentinel_ignore_rules(enabled, source, expires_at);
+
 	CREATE TABLE IF NOT EXISTS sentinel_proposals (
 		id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
 		case_id UUID REFERENCES sentinel_cases(id) ON DELETE SET NULL,
@@ -836,6 +854,17 @@ func createTenantTables(schema string) error {
 			created_by VARCHAR(100) NOT NULL DEFAULT '', created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
 			updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP)`, quotedSchema, quotedSchema, quotedSchema),
 		fmt.Sprintf("CREATE INDEX IF NOT EXISTS idx_sentinel_notes_scope ON %s.sentinel_notes(site_id, device_id, updated_at DESC)", quotedSchema),
+		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.sentinel_ignore_rules (
+			id UUID PRIMARY KEY DEFAULT gen_random_uuid(), site_id UUID REFERENCES %s.sites(id) ON DELETE CASCADE,
+			device_id VARCHAR(50) REFERENCES %s.devices(id) ON DELETE CASCADE,
+			source VARCHAR(64) NOT NULL DEFAULT '*', match_type VARCHAR(64) NOT NULL DEFAULT '',
+			src_ip VARCHAR(64) NOT NULL DEFAULT '', dst_ip VARCHAR(64) NOT NULL DEFAULT '',
+			dst_port INTEGER NOT NULL DEFAULT 0, reason TEXT NOT NULL DEFAULT '',
+			enabled BOOLEAN NOT NULL DEFAULT TRUE, created_by VARCHAR(100) NOT NULL DEFAULT '',
+			expires_at TIMESTAMP WITH TIME ZONE,
+			created_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP,
+			updated_at TIMESTAMP WITH TIME ZONE DEFAULT CURRENT_TIMESTAMP)`, quotedSchema, quotedSchema, quotedSchema),
+		fmt.Sprintf("CREATE INDEX IF NOT EXISTS idx_sentinel_ignore_rules_active ON %s.sentinel_ignore_rules(enabled, source, expires_at)", quotedSchema),
 		fmt.Sprintf(`CREATE TABLE IF NOT EXISTS %s.sentinel_proposals (
 			id UUID PRIMARY KEY DEFAULT gen_random_uuid(), case_id UUID REFERENCES %s.sentinel_cases(id) ON DELETE SET NULL,
 			conversation_id UUID REFERENCES %s.sentinel_conversations(id) ON DELETE SET NULL, device_id VARCHAR(50) NOT NULL REFERENCES %s.devices(id) ON DELETE CASCADE,

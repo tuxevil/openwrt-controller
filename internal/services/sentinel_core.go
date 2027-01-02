@@ -107,7 +107,13 @@ func AnalyzeLogs(schema, deviceID string, logs []database.LogEntry) {
 						}
 					}
 				}
-				if targetMAC != "" {
+				if targetMAC != "" && !IsSentinelEventIgnored(schema, SentinelIgnoreMatch{
+					Source:    "brute_force",
+					SiteID:    siteID,
+					DeviceID:  deviceID,
+					MatchType: "BRUTE_FORCE",
+					SrcIP:     targetIP,
+				}) {
 					caseID, caseErr := OpenSentinelCasePreservingEvidence(schema, "brute_force", siteID, deviceID, "HIGH",
 						"Local brute force detected", fmt.Sprintf("Failed authentication from %s resolved to %s", targetIP, targetMAC), map[string]string{
 							"source_ip":  targetIP,
@@ -126,6 +132,14 @@ func AnalyzeLogs(schema, deviceID string, logs []database.LogEntry) {
 
 	severity, matched := matchSentinelLogAnomalies(logs)
 	if len(matched) == 0 {
+		return
+	}
+	if IsSentinelEventIgnored(schema, SentinelIgnoreMatch{
+		Source:    "log_anomaly",
+		SiteID:    siteID,
+		DeviceID:  deviceID,
+		MatchType: severity,
+	}) {
 		return
 	}
 
