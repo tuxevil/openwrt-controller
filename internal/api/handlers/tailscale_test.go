@@ -142,6 +142,9 @@ func TestGenerateTailscalePlanHandler_Validation(t *testing.T) {
 		if len(resp.UCICommands) == 0 {
 			t.Errorf("expected non-empty UCI commands")
 		}
+		if !strings.Contains(strings.Join(resp.UCICommands, "\n"), "uci add_list firewall.tailscale.device='tailscale0'") {
+			t.Errorf("expected firewall zone to include tailscale0 device, got %v", resp.UCICommands)
+		}
 		if !strings.Contains(resp.TailscaleCmd, "--advertise-routes=10.128.128.0/24") {
 			t.Errorf("expected advertised route in tailscale command, got %s", resp.TailscaleCmd)
 		}

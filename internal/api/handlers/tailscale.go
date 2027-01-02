@@ -205,6 +205,7 @@ func GenerateTailscalePlanHandler(w http.ResponseWriter, r *http.Request) {
 		"uci set firewall.tailscale=zone",
 		"uci set firewall.tailscale.name=tailscale",
 		"uci add_list firewall.tailscale.network=tailscale",
+		"uci add_list firewall.tailscale.device='tailscale0'",
 		"uci set firewall.tailscale.input=ACCEPT",
 		"uci set firewall.tailscale.output=ACCEPT",
 		"uci set firewall.tailscale.forward=ACCEPT",
